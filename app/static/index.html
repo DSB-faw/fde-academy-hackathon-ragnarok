@@ -118,34 +118,55 @@ if (!SR) {
   $("mic").title = "Voice input isn't supported in this browser. Try Chrome or Edge.";
   $("status").textContent = "Voice input needs Chrome, Edge or Safari.";
 } else {
+  // Keeps listening through pauses: the question is sent after 5 seconds of silence, or when you press Stop.
+  // If the browser ends a recognition session on its own, it is restarted and the words so far are kept.
+  const SILENCE_MS = 5000;
   const rec = new SR();
   rec.lang = "en-IN";
   rec.interimResults = true;
-  let listening = false, finalText = "";
-  rec.onresult = ev => {
-    let interim = "";
-    for (let i = ev.resultIndex; i < ev.results.length; i++) {
-      const t = ev.results[i][0].transcript;
-      if (ev.results[i].isFinal) finalText += t; else interim += t;
-    }
-    $("q").value = finalText + interim;
-  };
-  rec.onend = () => {
+  rec.continuous = true;
+  let listening = false, done = false, finalText = "", interim = "", timer = null;
+  const join = (a, b) => (a && b && !/\s$/.test(a) ? a + " " + b.trim() : a + b);
+  const arm = () => { clearTimeout(timer); timer = setTimeout(() => finish(true), SILENCE_MS); };
+  function finish(send) {
+    if (!listening || done) return;
+    done = true; clearTimeout(timer);
+    const text = join(finalText, interim).trim();
+    try { rec.stop(); } catch (e) {}
     listening = false;
     $("mic").classList.remove("on");
     $("mic").textContent = "🎤 Speak";
     $("status").textContent = "";
-    if (finalText.trim()) ask(finalText);
+    if (send && text) ask(text);
+  }
+  rec.onresult = ev => {
+    interim = "";
+    for (let i = ev.resultIndex; i < ev.results.length; i++) {
+      const t = ev.results[i][0].transcript;
+      if (ev.results[i].isFinal) finalText = join(finalText, t); else interim += t;
+    }
+    $("q").value = join(finalText, interim);
+    arm();
   };
-  rec.onerror = ev => { $("status").textContent = "Voice error: " + ev.error; };
+  rec.onend = () => {
+    if (listening && !done) {  // the browser stopped by itself: keep going
+      finalText = join(finalText, interim); interim = "";
+      try { rec.start(); } catch (e) { finish(true); }
+    }
+  };
+  rec.onerror = ev => {
+    if (ev.error === "no-speech" || ev.error === "aborted") return;
+    $("status").textContent = "Voice error: " + ev.error;
+    finish(true);
+  };
   $("mic").onclick = () => {
-    if (listening) { rec.stop(); return; }
+    if (listening) { finish(true); return; }
     if ("speechSynthesis" in window) speechSynthesis.cancel();
-    finalText = "";
+    finalText = ""; interim = ""; done = false;
     listening = true;
     $("mic").classList.add("on");
     $("mic").textContent = "■ Stop";
-    $("status").textContent = "Listening…";
+    $("status").textContent = "Listening… pause for 5 seconds or press Stop to send";
     rec.start();
   };
 }

@@ -92,13 +92,24 @@ document.getElementById('f').onsubmit=e=>{e.preventDefault();ask()};
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition, mic=document.getElementById('mic');
 if(!SR){mic.disabled=true;mic.title='Voice input needs Chrome, Edge or Safari'}
 else{
- const rec=new SR(); rec.lang='en-IN'; rec.interimResults=true; let on=false, said='';
- rec.onresult=ev=>{let interim='';for(let i=ev.resultIndex;i<ev.results.length;i++){const t=ev.results[i][0].transcript;
-  if(ev.results[i].isFinal)said+=t;else interim+=t}q.value=said+interim};
- rec.onend=()=>{on=false;mic.classList.remove('on');mic.textContent='🎤 Speak';if(said.trim()){q.value=said;ask()}};
- rec.onerror=ev=>{q.placeholder='Voice error: '+ev.error};
- stopListening=()=>{if(on){said='';q.value='';rec.abort()}};
- mic.onclick=()=>{if(on){rec.stop();return} if('speechSynthesis' in window)speechSynthesis.cancel();
-  said='';on=true;mic.classList.add('on');mic.textContent='■ Stop';rec.start()};
+ // Keeps listening through pauses: the question is sent after 5 seconds of silence, or when you press Stop.
+ // If the browser ends a recognition session on its own, it is restarted and the words so far are kept.
+ const SILENCE_MS=5000;
+ const rec=new SR(); rec.lang='en-IN'; rec.interimResults=true; rec.continuous=true;
+ let on=false, done=false, said='', interim='', timer=null;
+ const join=(a,b)=>(a&&b&&!/\s$/.test(a)?a+' '+b.trim():a+b);
+ const arm=()=>{clearTimeout(timer);timer=setTimeout(()=>finish(true),SILENCE_MS)};
+ function reset(){on=false;done=false;clearTimeout(timer);mic.classList.remove('on');mic.textContent='🎤 Speak';q.placeholder='Ask a question'}
+ function finish(send){if(!on||done)return;done=true;clearTimeout(timer);
+  const text=join(said,interim).trim(); try{rec.stop()}catch(e){}
+  reset(); if(send&&text){q.value=text;ask()}}
+ rec.onresult=ev=>{interim='';for(let i=ev.resultIndex;i<ev.results.length;i++){const t=ev.results[i][0].transcript;
+  if(ev.results[i].isFinal)said=join(said,t);else interim+=t}q.value=join(said,interim);arm()};
+ rec.onend=()=>{if(on&&!done){said=join(said,interim);interim='';try{rec.start()}catch(e){finish(true)}}};
+ rec.onerror=ev=>{if(ev.error==='no-speech'||ev.error==='aborted')return;q.placeholder='Voice error: '+ev.error;finish(true)};
+ stopListening=()=>{if(on){said='';interim='';q.value='';done=true;clearTimeout(timer);try{rec.abort()}catch(e){}reset()}};
+ mic.onclick=()=>{if(on){finish(true);return} if('speechSynthesis' in window)speechSynthesis.cancel();
+  said='';interim='';done=false;on=true;mic.classList.add('on');mic.textContent='■ Stop';
+  q.placeholder='Listening… pause for 5 seconds or press Stop to send';rec.start()};
 }
 </script></body></html>
