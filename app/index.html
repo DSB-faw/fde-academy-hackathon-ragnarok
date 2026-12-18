@@ -19,6 +19,8 @@
  button{background:#0b3d61;color:#fff;border:0;cursor:pointer}
  #mic.on{background:#c62828}
  #mic:disabled{opacity:.5;cursor:default}
+ #stop{background:#c62828;display:none}
+ #stop.show{display:inline-block}
  .speak{font-size:13px;display:flex;align-items:center;gap:4px;white-space:nowrap}
 </style></head><body>
 <header><h1>LaneSure claims assistant</h1>
@@ -30,18 +32,23 @@
  <button type="button" id="new">New chat</button>
 </header>
 <div id="log"></div>
-<form id="f"><button type="button" id="mic" title="Speak your question">🎤 Speak</button><input id="q" placeholder="Ask about a claim, a clause or a payout" autocomplete="off"><button>Ask</button><label class="speak"><input type="checkbox" id="speak" checked> Read aloud</label></form>
+<form id="f"><button type="button" id="mic" title="Speak your question">🎤 Speak</button><input id="q" placeholder="Ask about a claim, a clause or a payout" autocomplete="off"><button>Ask</button><button type="button" id="stop" title="Stop the answer and the voice">■ Stop</button><label class="speak"><input type="checkbox" id="speak" checked> Read aloud</label></form>
 <script>
 const log=document.getElementById('log'), q=document.getElementById('q');
 let conv=crypto.randomUUID();
 document.getElementById('new').onclick=()=>{conv=crypto.randomUUID();log.innerHTML=''};
 document.getElementById('role').onchange=e=>{document.getElementById('uid').value={customer:'CU-10006',claims_executive:'ST-003',claims_manager:'ST-031'}[e.target.value]};
 function add(cls,text){const d=document.createElement('div');d.className='msg '+cls;d.textContent=text;log.appendChild(d);d.scrollIntoView();return d}
+// Stop: cancels a pending answer, stops listening and stops reading aloud.
+const stopBtn=document.getElementById('stop'); let ctrl=null, stopListening=()=>{};
+function busy(){stopBtn.classList.toggle('show',!!ctrl||('speechSynthesis' in window&&(speechSynthesis.speaking||speechSynthesis.pending)))}
+stopBtn.onclick=()=>{if(ctrl){ctrl.abort();ctrl=null} stopListening(); if('speechSynthesis' in window)speechSynthesis.cancel(); busy()};
 async function ask(question){
  question=question.trim(); if(!question)return; q.value='';
  add('me',question); const d=add('bot','Thinking ...');
+ if(ctrl)ctrl.abort(); ctrl=new AbortController(); const mine=ctrl; busy();
  try{
-  const r=await fetch('/ask',{method:'POST',headers:{'Content-Type':'application/json'},
+  const r=await fetch('/ask',{method:'POST',signal:mine.signal,headers:{'Content-Type':'application/json'},
    body:JSON.stringify({question,conversation_id:conv,user:{id:document.getElementById('uid').value,role:document.getElementById('role').value}})});
   const j=await r.json(); d.textContent=j.answer||'(no answer)'; if(j.refused)d.classList.add('refused');
   const m=document.createElement('div');m.className='meta';
@@ -49,8 +56,10 @@ async function ask(question){
   (j.sources||[]).forEach(src=>{const s=document.createElement('span');s.className='tag';s.textContent=src;m.appendChild(s)});
   d.appendChild(m);
   if(document.getElementById('speak').checked&&'speechSynthesis' in window){
-   speechSynthesis.cancel(); const u=new SpeechSynthesisUtterance(j.answer||''); u.lang='en-IN'; speechSynthesis.speak(u)}
- }catch(err){d.textContent='Could not reach the assistant: '+err}
+   speechSynthesis.cancel(); const u=new SpeechSynthesisUtterance(j.answer||''); u.lang='en-IN';
+   u.onend=u.onerror=busy; speechSynthesis.speak(u)}
+ }catch(err){d.textContent=err.name==='AbortError'?'Stopped.':'Could not reach the assistant: '+err}
+ finally{if(ctrl===mine)ctrl=null; busy()}
 }
 document.getElementById('f').onsubmit=e=>{e.preventDefault(); ask(q.value)};
 // Voice in: the browser's own speech recognition (Chrome, Edge, Safari). Nothing is recorded on the server.
@@ -62,6 +71,7 @@ else{
   if(ev.results[i].isFinal)said+=t;else interim+=t}q.value=said+interim};
  rec.onend=()=>{on=false;mic.classList.remove('on');mic.textContent='🎤 Speak';if(said.trim())ask(said)};
  rec.onerror=ev=>{q.placeholder='Voice error: '+ev.error};
+ stopListening=()=>{if(on){said='';q.value='';rec.abort()}};
  mic.onclick=()=>{if(on){rec.stop();return} if('speechSynthesis' in window)speechSynthesis.cancel();
   said='';on=true;mic.classList.add('on');mic.textContent='■ Stop';rec.start()};
 }
