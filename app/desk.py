@@ -574,6 +574,14 @@ def claim_file_question(q, c, user, letter_only=False):
                                  ("field_note", "authorisation_letter") else f["text"], user.role)) for f in files]
     w = RULES.wording_for(parse_date(p["start_date"]))
     rules = INDEX.search(q, user.role, k=6, wording_file=w["file"] if w else None)
+    if re.search(r"refer|physical survey|survey|assess", q, re.I):
+        # whether a claim needs a physical survey or a manager's referral turns on Manual 4.6 (high-use vehicle),
+        # 4.7 and 1.16 (night-time loss), which a search on the question alone can miss. They are survey procedure,
+        # not a limit on cover, so they apply alongside the wording.
+        have = {(r["file"], r["locator"]) for r in rules}
+        rules = [ch for ch in CHUNKS if ch["file"] == "16_Motor_Claims_Manual_2026.pdf"
+                 and ch["locator"] in ("section 4.6", "section 4.7", "section 1.16")
+                 and (ch["file"], ch["locator"]) not in have] + rules
     sv = DATABASE.survey(c["claim_no"])
     facts = (f"CLAIM RECORD (database: claims, policies, surveys): claim {c['claim_no']}, status {c['status']}, cause "
              f"{c['cause']}, loss {c['loss_date']} in {c['loss_city']}, intimated {c['intimation_date']}, garage "

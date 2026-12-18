@@ -1,12 +1,19 @@
+---
+config:
+  flowchart:
+    curve: linear
+---
 graph TD;
 	__start__([<p>__start__</p>]):::first
 	parse(parse)
 	guard(guard)
+	smalltalk(smalltalk)
 	pick_claim(pick_claim)
 	load_claim(load_claim)
 	classify(classify)
 	finish(finish)
 	authorised(authorised)
+	complaint(complaint)
 	claim_file(claim_file)
 	contact(contact)
 	remarks(remarks)
@@ -27,6 +34,7 @@ graph TD;
 	classify -.-> approver;
 	classify -.-> authorised;
 	classify -.-> claim_file;
+	classify -.-> complaint;
 	classify -.-> contact;
 	classify -.-> count;
 	classify -.-> doc;
@@ -37,13 +45,22 @@ graph TD;
 	classify -.-> policy;
 	classify -.-> remarks;
 	classify -.-> status;
+	complaint -.-> approver;
+	complaint -.-> claim_file;
+	complaint -.-> contact;
+	complaint -.-> finish;
+	complaint -.-> intimation;
+	complaint -.-> payable;
+	complaint -.-> remarks;
+	complaint -.-> status;
 	contact --> finish;
 	count -.-> doc;
 	count -.-> finish;
+	count -.-> photo_limit;
 	doc --> finish;
 	garage --> finish;
 	guard -.-> finish;
-	guard -.-> pick_claim;
+	guard -.-> smalltalk;
 	intimation --> finish;
 	load_claim -.-> classify;
 	load_claim -.-> finish;
@@ -55,9 +72,10 @@ graph TD;
 	pick_claim -.-> load_claim;
 	policy --> finish;
 	remarks --> finish;
+	smalltalk -.-> finish;
+	smalltalk -.-> pick_claim;
 	status --> finish;
 	finish --> __end__;
 	classDef default fill:#f2f0ff,line-height:1.2
 	classDef first fill-opacity:0
 	classDef last fill:#bfb6fc
-

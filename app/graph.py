@@ -5,8 +5,8 @@ The graph replaces desk.route()'s if-chain with named steps. Every rule, figure 
 from desk.py, engine.py and rules.py, so the answers stay deterministic where the rules are clear, and the
 LLM is used only for document, policy, claim-file and count questions.
 
-    parse -> guard -> pick_claim -> load_claim -> classify -> one handler node -> finish
-    guard, pick_claim and load_claim can each end the turn early (a refusal, a "which claim?" question,
+    parse -> guard -> smalltalk -> pick_claim -> load_claim -> classify -> one handler node -> finish
+    guard, smalltalk, pick_claim and load_claim can each end the turn early (a refusal, a "which claim?" question,
     or "you can't see this claim"); count and photo_limit fall back to the document search when they have
     no direct answer. Every path ends in finish, which masks personal details by role.
 
@@ -54,10 +54,11 @@ TURN_RESET = dict(claim_no=None, policy_no=None, garage_id=None, claim=None, acc
 
 
 # ----------------------------------------------------------------------------------------- steps
+# Each step is one block of desk.route(), in the same order and with the same tests, so the graph gives the
+# same answer as desk.ask for every question (tools/graph_parity.py checks this).
 
 def U(s):
     return desk.User(**s["user"])
-
 
 
 def parse(s: State):
@@ -80,12 +81,36 @@ def guard(s: State):
     return {"out": reply(g[0], None, g[1], True)} if g else {}
 
 
+def smalltalk(s: State):
+    """A greeting, thanks or an introduction gets a short reply, not a document search."""
+    q = s["question"]
+    if not desk.GREETING.fullmatch(q):
+        return {}
+    nm = re.search(r"(?:my name is|i am|i'm|this is)\s+([A-Za-z]+)", q, re.I)
+    hello = f"Hello {nm.group(1).title()}! " if nm else ("You're welcome! " if re.search(r"thank", q, re.I) else "Hello! ")
+    return {"out": reply(hello + "I'm LaneSure's claims desk assistant. Ask me about a claim (with its number, like "
+                         "CL-26-0001234), a policy, or what the policy wording covers.", None, [])}
+
+
 def pick_claim(s: State):
-    """A customer who says "my claim" without a number: use their one open claim, or ask which one (Manual 14.5)."""
-    q, user = s["question"], U(s)
-    if user.role != "customer" or s.get("claim_no") or s.get("policy_no") or not re.search(r"\bmy claim\b", q, re.I):
+    """A claim number that was started but not finished ("my claim which is CL"), or a customer's "my claim"
+    with no number: staff are asked for the full number; a customer gets their own claims to pick from, or
+    their one open claim is used (Manual 14.5)."""
+    q, user, claim_no, policy_no = s["question"], U(s), s.get("claim_no"), s.get("policy_no")
+    partial = not claim_no and re.search(r"\bCL\b(?!-26-\d{7})|\bCL-\d{0,2}(?:-\d{0,6})?\b(?!\d)", q, re.I)
+    if partial and user.role != "customer":
+        return {"out": reply("That claim number looks incomplete. Claim numbers look like CL-26-0001234. "
+                             "Which claim do you mean?", None, [])}
+    if user.role != "customer" or claim_no or policy_no or not (partial or re.search(r"\bmy (claim|claims)\b", q, re.I)):
         return {}
     claims = desk.DATABASE.customer_claims(user.id)
+    if not claims:
+        return {"out": reply("I can't find any claims under your customer ID. If you've just reported a loss, it may "
+                             "take a little while to appear.", "not_found", ["database: claims, policies"])}
+    if partial and len(claims) > 1:
+        return {"out": reply("That claim number looks incomplete. Your claims are: " +
+                             "; ".join(f"{c['claim_no']} ({c['status']}, loss on {c['loss_date']})" for c in claims) +
+                             ". Which one do you mean?", None, ["database: claims, policies"])}
     open_ = [c for c in claims if c["status"] not in ("settled", "rejected")]
     if len(open_) > 1 or (not open_ and len(claims) > 1):
         lst = open_ or claims
@@ -121,6 +146,7 @@ def load_claim(s: State):
 
 # For a claim question: intent -> pattern. The first match wins, so the order matters
 # (it is the same order as desk.route). Anything unmatched goes to claim_file, which reads the claim's documents.
+COMPLAINT = (r"complain|grievance", r"resolve|deadline|by (what|which) date|by when|respond|reply")
 CLAIM_INTENTS = [
     ("claim_file", r"letter|authori[sz]ation|aadhaar|fax|chat|message|recording|recorded|call|field note|odometer|"
                    r"handwritten|time .*loss|what time|\bsiu\b|physical survey|refer"),
@@ -133,16 +159,22 @@ CLAIM_INTENTS = [
 ]
 
 
+def claim_intent(q):
+    for name, pat in CLAIM_INTENTS:
+        if re.search(pat, q, re.I):
+            return name
+    return "claim_file"
+
+
 def classify(s: State):
     """Pick the one handler node that answers this question. classify only decides; it changes no data."""
     q, user = s["question"], U(s)
     if s.get("claim"):
         if s.get("access") == "authorised":
             return {"intent": "authorised"}
-        for name, pat in CLAIM_INTENTS:
-            if re.search(pat, q, re.I):
-                return {"intent": name}
-        return {"intent": "claim_file"}
+        if re.search(COMPLAINT[0], q, re.I) and re.search(COMPLAINT[1], q, re.I):
+            return {"intent": "complaint"}
+        return {"intent": claim_intent(q)}
     if s.get("policy_no"):
         return {"intent": "policy"}
     if s.get("garage_id"):
@@ -169,15 +201,24 @@ def n_authorised(s: State):
                          "amount with you (Manual 9.5).", None, [f"{letter['file']}, {letter['locator']}"], True)}
 
 
+def n_complaint(s: State):
+    """A complaint deadline is a date sum (call date + clause R2), answered without a model. If there is no
+    complaint on file, the question goes on to the claim handler it would otherwise match."""
+    out = desk.h_complaint(s["claim"], U(s))
+    return {"out": out} if out else {"intent": claim_intent(s["question"])}
+
+
 # Claim handlers: each calls the matching desk.py function, which works the answer out from the database
 # and the rules in code (engine.py, rules.py). claim_file is the only one that asks the LLM, over the claim's files.
+# Staff answers from the record (approver, payable, intimation, status) also say where the record disagrees
+# with the rules (desk.with_notes).
 def n_claim_file(s): return {"out": desk.claim_file_question(s["question"], s["claim"], U(s))}
 def n_contact(s): return {"out": desk.h_contact(s["claim"], U(s), s["question"])}
 def n_remarks(s): return {"out": desk.h_remarks(s["claim"], U(s))}
-def n_approver(s): return {"out": desk.h_approver(s["claim"], U(s))}
-def n_payable(s): return {"out": desk.h_payable(s["claim"], U(s), s["question"])}
-def n_intimation(s): return {"out": desk.h_intimation(s["claim"], U(s))}
-def n_status(s): return {"out": desk.h_status(s["claim"], U(s))}
+def n_approver(s): return {"out": desk.with_notes(desk.h_approver(s["claim"], U(s)), s["claim"], U(s))}
+def n_payable(s): return {"out": desk.with_notes(desk.h_payable(s["claim"], U(s), s["question"]), s["claim"], U(s))}
+def n_intimation(s): return {"out": desk.with_notes(desk.h_intimation(s["claim"], U(s)), s["claim"], U(s))}
+def n_status(s): return {"out": desk.with_notes(desk.h_status(s["claim"], U(s)), s["claim"], U(s))}
 
 
 def n_policy(s: State):
@@ -195,7 +236,7 @@ def n_policy(s: State):
              f"governed by wording {w['version']} ({w['file']}) for its whole policy year. Add-ons: {p['addons'] or 'none'}. "
              f"Answer from {w['file']}.")
     chunks = [c for c in desk.CHUNKS if c["file"] == w["file"]]
-    chunks = desk.INDEX.search(q, user.role, k=6, extra_terms=w["file"]) + \
+    chunks = desk.INDEX.search(q, user.role, k=6, extra_terms=w["file"], wording_file=w["file"]) + \
         [c for c in chunks if c["locator"] in ("clause A2", "clause F1")]
     out = desk.llm_answer(q, chunks, user, facts)
     out["sources"].append("database: policies")
@@ -213,9 +254,15 @@ def n_garage(s: State):
 
 
 def n_count(s: State):
-    """"How many..." questions for staff: the LLM writes one read-only SELECT. If that fails, fall back to the documents."""
+    """"How many..." questions for staff: the LLM writes one read-only SELECT. If that fails, go on to the photo
+    limit check and then the documents, as desk.route does."""
     out = desk.count_question(s["question"], U(s))
-    return {"out": out} if out else {"intent": "doc"}
+    if out:
+        return {"out": out}
+    q = s["question"]
+    if re.search(r"photo|physical survey", q, re.I) and re.search(r"estimate|limit|up to", q, re.I):
+        return {"intent": "photo_limit"}
+    return {"intent": "doc"}
 
 
 def n_photo_limit(s: State):
@@ -251,8 +298,9 @@ def finish(s: State):
 
 # -------------------------------------------------------------------------------------- wiring
 
-HANDLERS = {"authorised": n_authorised, "claim_file": n_claim_file, "contact": n_contact, "remarks": n_remarks,
-            "approver": n_approver, "payable": n_payable, "intimation": n_intimation, "status": n_status,
+CLAIM_HANDLERS = {"claim_file": n_claim_file, "contact": n_contact, "remarks": n_remarks, "approver": n_approver,
+                  "payable": n_payable, "intimation": n_intimation, "status": n_status}
+HANDLERS = {"authorised": n_authorised, "complaint": n_complaint, **CLAIM_HANDLERS,
             "policy": n_policy, "garage": n_garage, "count": n_count, "photo_limit": n_photo_limit, "doc": n_doc}
 
 
@@ -265,21 +313,27 @@ def build():
     """Wire the steps together. MemorySaver keeps each conversation's state in memory, so a server restart
     forgets follow-ups; that is fine for the demo and avoids storing anything on disk."""
     g = StateGraph(State)
-    for name, fn in [("parse", parse), ("guard", guard), ("pick_claim", pick_claim),
+    for name, fn in [("parse", parse), ("guard", guard), ("smalltalk", smalltalk), ("pick_claim", pick_claim),
                      ("load_claim", load_claim), ("classify", classify), ("finish", finish)]:
         g.add_node(name, fn)
     for name, fn in HANDLERS.items():
         g.add_node(name, fn)
     g.add_edge(START, "parse")
     g.add_edge("parse", "guard")
-    g.add_conditional_edges("guard", done_or("pick_claim"), ["finish", "pick_claim"])
+    g.add_conditional_edges("guard", done_or("smalltalk"), ["finish", "smalltalk"])
+    g.add_conditional_edges("smalltalk", done_or("pick_claim"), ["finish", "pick_claim"])
     g.add_conditional_edges("pick_claim", done_or("load_claim"), ["finish", "load_claim"])
     g.add_conditional_edges("load_claim", done_or("classify"), ["finish", "classify"])
     g.add_conditional_edges("classify", lambda s: s["intent"], list(HANDLERS))
+    # no complaint on file -> the claim handler the question would otherwise match
+    g.add_conditional_edges("complaint", lambda s: "finish" if s.get("out") else s["intent"],
+                            ["finish", *CLAIM_HANDLERS])
+    # no direct answer -> photo limit (from count) or the documents
+    g.add_conditional_edges("count", lambda s: "finish" if s.get("out") else s["intent"],
+                            ["finish", "photo_limit", "doc"])
+    g.add_conditional_edges("photo_limit", done_or("doc"), ["finish", "doc"])
     for name in HANDLERS:
-        if name in ("count", "photo_limit"):      # fall back to the documents when there is no direct answer
-            g.add_conditional_edges(name, done_or("doc"), ["finish", "doc"])
-        else:
+        if name not in ("complaint", "count", "photo_limit"):
             g.add_edge(name, "finish")
     g.add_edge("finish", END)
     return g.compile(checkpointer=MemorySaver())
