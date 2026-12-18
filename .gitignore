@@ -2,13 +2,13 @@
 .env
 **/.env
 .env*
-
+ 
 # Python
 __pycache__/
 *.pyc
 venv/
 .venv/
-
+ 
 # Local clutter
 *.log
 .DS_Store
@@ -18,6 +18,8 @@ app/cache/answers.json
 index/
 logs/
 .vercel
-
+.env*
+ 
 # claims filed in the app (newclaims.py)
 app/new_claims.db
+ 
