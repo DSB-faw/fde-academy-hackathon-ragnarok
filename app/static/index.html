@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LaneSure Claims Desk</title>
+<style>
+  :root { --ink:#1c2430; --muted:#5d6876; --line:#dfe3e8; --bg:#f6f7f9; --card:#fff; --accent:#0b5cad; --warn:#9a3b00; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--ink); background:var(--bg); }
+  header { padding:16px 20px; border-bottom:1px solid var(--line); background:var(--card); display:flex; gap:16px; align-items:center; flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; flex:1; }
+  header select, header input { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:6px; }
+  main { max-width:820px; margin:0 auto; padding:20px; }
+  #log { display:flex; flex-direction:column; gap:12px; margin-bottom:120px; }
+  .msg { padding:12px 14px; border-radius:10px; background:var(--card); border:1px solid var(--line); }
+  .q { align-self:flex-end; background:#e8f0fa; border-color:#cbdcf0; max-width:80%; }
+  .a { align-self:flex-start; max-width:92%; }
+  .a.refused { border-left:4px solid var(--warn); }
+  .meta { font-size:13px; color:var(--muted); margin-top:8px; }
+  .meta b { color:var(--ink); font-weight:600; }
+  .src { font-size:13px; color:var(--muted); margin:6px 0 0; padding-left:18px; }
+  form { position:fixed; left:0; right:0; bottom:0; background:var(--card); border-top:1px solid var(--line); padding:12px 20px; }
+  .row { max-width:820px; margin:0 auto; display:flex; gap:8px; }
+  #q { flex:1; font:inherit; padding:10px 12px; border:1px solid var(--line); border-radius:8px; }
+  button { font:inherit; padding:10px 14px; border-radius:8px; border:1px solid var(--accent); background:var(--accent); color:#fff; cursor:pointer; }
+  button.secondary { background:#fff; color:var(--accent); }
+  button.on { background:#c62828; border-color:#c62828; color:#fff; }
+  .hint { max-width:820px; margin:6px auto 0; font-size:13px; color:var(--muted); display:flex; gap:12px; align-items:center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>LaneSure Claims Desk</h1>
+  <label>Role
+    <select id="role">
+      <option value="customer">Customer</option>
+      <option value="claims_executive" selected>Claims Executive</option>
+      <option value="claims_manager">Claims Manager</option>
+    </select>
+  </label>
+  <label>User ID <input id="uid" value="ST-003" size="9"></label>
+</header>
+<main><div id="log" aria-live="polite"></div></main>
+<form id="f">
+  <div class="row">
+    <button type="button" id="mic" class="secondary" title="Speak your question">🎤 Speak</button>
+    <input id="q" autocomplete="off" placeholder="Ask about a claim, a policy, or a rule…">
+    <button type="submit">Ask</button>
+  </div>
+  <div class="hint">
+    <label><input type="checkbox" id="speak" checked> Read answers aloud</label>
+    <span id="status"></span>
+  </div>
+</form>
+<script>
+const $ = id => document.getElementById(id);
+const conv = "web-" + Math.random().toString(36).slice(2, 10);
+const log = $("log");
+
+function add(cls, html) {
+  const d = document.createElement("div");
+  d.className = "msg " + cls;
+  d.innerHTML = html;
+  log.appendChild(d);
+  d.scrollIntoView({ behavior: "smooth", block: "end" });
+  return d;
+}
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;" }[c]));
+
+$("role").onchange = () => {
+  $("uid").value = { customer: "CU-10006", claims_executive: "ST-003", claims_manager: "ST-031" }[$("role").value];
+};
+
+async function ask(question) {
+  if (!question.trim()) return;
+  add("q", esc(question));
+  $("q").value = "";
+  const pending = add("a", "<i>Working on it…</i>");
+  try {
+    const r = await fetch("/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question, user: { id: $("uid").value.trim(), role: $("role").value }, conversation_id: conv })
+    });
+    const j = await r.json();
+    if (j.refused) pending.classList.add("refused");
+    let html = esc(j.answer).replace(/\n/g, "<br>");
+    const bits = [];
+    if (j.value !== null && j.value !== undefined && j.value !== "") bits.push("<b>Answer:</b> " + esc(j.value));
+    if (j.refused) bits.push("<b>Declined</b>");
+    if (j.ms) bits.push((j.ms / 1000).toFixed(1) + " s");
+    if (bits.length) html += `<div class="meta">${bits.join(" · ")}</div>`;
+    if (j.sources && j.sources.length)
+      html += `<ul class="src">${j.sources.map(s => "<li>" + esc(s) + "</li>").join("")}</ul>`;
+    pending.innerHTML = html;
+    if ($("speak").checked && "speechSynthesis" in window) {
+      speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(j.answer || "");
+      u.lang = "en-IN";
+      speechSynthesis.speak(u);
+    }
+  } catch (e) {
+    pending.innerHTML = "Couldn't reach the desk: " + esc(e.message);
+  }
+}
+
+$("f").onsubmit = e => { e.preventDefault(); ask($("q").value); };
+
+// Voice input: the browser's own speech recognition (Chrome, Edge, Safari). Nothing is recorded on the server.
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (!SR) {
+  $("mic").disabled = true;
+  $("mic").title = "Voice input isn't supported in this browser. Try Chrome or Edge.";
+  $("status").textContent = "Voice input needs Chrome, Edge or Safari.";
+} else {
+  const rec = new SR();
+  rec.lang = "en-IN";
+  rec.interimResults = true;
+  let listening = false, finalText = "";
+  rec.onresult = ev => {
+    let interim = "";
+    for (let i = ev.resultIndex; i < ev.results.length; i++) {
+      const t = ev.results[i][0].transcript;
+      if (ev.results[i].isFinal) finalText += t; else interim += t;
+    }
+    $("q").value = finalText + interim;
+  };
+  rec.onend = () => {
+    listening = false;
+    $("mic").classList.remove("on");
+    $("mic").textContent = "🎤 Speak";
+    $("status").textContent = "";
+    if (finalText.trim()) ask(finalText);
+  };
+  rec.onerror = ev => { $("status").textContent = "Voice error: " + ev.error; };
+  $("mic").onclick = () => {
+    if (listening) { rec.stop(); return; }
+    if ("speechSynthesis" in window) speechSynthesis.cancel();
+    finalText = "";
+    listening = true;
+    $("mic").classList.add("on");
+    $("mic").textContent = "■ Stop";
+    $("status").textContent = "Listening…";
+    rec.start();
+  };
+}
+</script>
+</body>
+</html>

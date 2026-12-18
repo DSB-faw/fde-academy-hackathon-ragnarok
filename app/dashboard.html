@@ -50,7 +50,25 @@ async function load(){
  h+=table('Open claims',d.open_queue,[['claim_no','Claim'],['status','Status',null,s=>`<span class="pill">${esc(cap(s))}</span>`],['city','City'],['mode','Mode',null,cap],['estimate','Estimate','n',inr],['last_updated','Last updated']],'Most recently updated first');
  if(d.fraud) h+=table('Fraud review',d.fraud.claims,[['claim_no','Claim',null,s=>`<span class="flag">${esc(s)}</span>`],['status','Status',null,s=>`<span class="pill">${esc(cap(s))}</span>`],['city','City'],['estimate','Estimate','n',inr],['last_updated','Last updated']],'Visible to claims managers only');
  h+=`</div><p class="note">Read-only view of the claims database. Nothing on this page can change a claim.</p>`;
- m.innerHTML=h;
+ m.innerHTML=h+'<div id="an"></div>';
+ loadAnalysis();
+}
+const NUMCOL=/amount|estimate|payable|paid|cost|idv|deductible|depreciation|labour|consumables|shortfall|difference|avoided|_by_customer|total_|gross/i;
+function cell(c,v){if(v===null||v===undefined)return '<span class="muted">-</span>';
+ if(typeof v==='number'){const money=NUMCOL.test(c)&&!/pct|days|claims|months|seq/i.test(c);return money?inr(v):v.toLocaleString('en-IN')}
+ return esc(v)}
+function qcard(q){
+ if(q.error)return `<details class="q"><summary><span class="qid">${q.id}</span><span class="qt">${esc(q.title)}</span><span class="badge bad">Query error</span></summary><p class="qn">${esc(q.error)}</p></details>`;
+ const badge=q.check?(q.total===0?'<span class="badge ok">Passed</span>':`<span class="badge bad">${q.total.toLocaleString('en-IN')} to review</span>`):`<span class="badge">${q.total.toLocaleString('en-IN')} rows</span>`;
+ const body=q.total===0?'<p class="qn">No rows. Nothing to review.</p>':`<div class="qwrap"><table><thead><tr>${q.columns.map(c=>`<th>${esc(c.replace(/_/g,' '))}</th>`).join('')}</tr></thead><tbody>${q.rows.map(r=>`<tr>${r.map((v,i)=>`<td class="${typeof v==='number'?'n':''}">${cell(q.columns[i],v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${q.total>q.rows.length?`<p class="qn">Showing the first ${q.rows.length} of ${q.total.toLocaleString('en-IN')} rows.</p>`:''}`;
+ return `<details class="q"${q.id==='A1'?' open':''}><summary><span class="qid">${q.id}</span><span class="qt">${esc(q.title)}</span>${badge}</summary>${q.note?`<p class="qn">${esc(q.note)}</p>`:''}${body}</details>`}
+async function loadAnalysis(){
+ const box=document.getElementById('an'); const r=await fetch('/api/analytics'); if(!r.ok)return; const d=await r.json();
+ const tabs=d.sections.map((s,i)=>`<button class="tab${i?'':' on'}" data-k="${s.key}">${esc(s.title)}<small>${s.queries.length}</small></button>`).join('');
+ const panes=d.sections.map((s,i)=>{const issues=s.queries.filter(q=>q.check&&q.total>0).length;
+  return `<div class="pane" data-k="${s.key}"${i?' hidden':''}>${s.key==='B'||s.key==='D'?`<p class="qn">${issues?`${issues} of ${s.queries.filter(q=>q.check).length} checks have rows to review.`:'Every check passed.'} A check with zero rows means the rule holds in the data.</p>`:''}${s.queries.map(qcard).join('')}</div>`}).join('');
+ box.innerHTML=`<section class="analysis"><div class="dash-head"><div><h1>Analysis</h1><p>${d.role==='claims_manager'?'KPIs, rule checks, fraud, grievances and the payable recompute':'Claims KPIs. Rule checks and fraud are for claims managers.'}</p></div></div><div class="tabs" role="tablist">${tabs}</div>${panes}</section>`;
+ box.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{box.querySelectorAll('.tab').forEach(x=>x.classList.toggle('on',x===b));box.querySelectorAll('.pane').forEach(p=>p.hidden=p.dataset.k!==b.dataset.k)});
 }
 load();
 </script></body></html>

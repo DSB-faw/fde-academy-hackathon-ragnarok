@@ -1,4 +1,5 @@
 
+
 """LaneSure claims assistant: basic chatbot (step 1).
 
 POST /ask  ->  {"answer", "value", "sources", "refused"}  (see hackathon/API.md)
@@ -35,6 +36,7 @@ import docstore  # noqa: E402
 import db  # noqa: E402
 import claims  # noqa: E402
 import desk  # noqa: E402  the full assistant: rules, payable engine, cited retrieval, role checks
+import analytics  # noqa: E402  the dashboard's analysis tabs (analytics.sql)
 
 DATA_DIR = os.environ.get("DATA_DIR", os.path.join(HERE, "..", "data"))
 DEFAULT_CHAIN = ("https://api.groq.com/openai/v1|openai/gpt-oss-20b|GROQ_API_KEY,"
@@ -184,6 +186,12 @@ def home(request: Request):
     return FileResponse(os.path.join(HERE, "index.html"))
 
 
+@app.get("/voice", include_in_schema=False)
+def voice_page():
+    """Voice page from the team's earlier build (static/index.html)."""
+    return FileResponse(os.path.join(HERE, "static", "index.html"))
+
+
 @app.get("/dashboard", include_in_schema=False)
 def dashboard_page(request: Request):
     person = current_user(request)
@@ -201,6 +209,17 @@ def dashboard_data(request: Request):
         raise HTTPException(status_code=401, detail="Not signed in.")
     try:
         return db.dashboard(DATA_DIR, person["role"])
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+
+
+@app.get("/api/analytics")
+def analytics_data(request: Request):
+    person = current_user(request)
+    if not person:
+        raise HTTPException(status_code=401, detail="Not signed in.")
+    try:
+        return analytics.run(DATA_DIR, person["role"])
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
 

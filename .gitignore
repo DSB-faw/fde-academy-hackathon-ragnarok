@@ -17,3 +17,4 @@ app/cache/answers.json
 index/
 .vercel
 .env*
+logs/
