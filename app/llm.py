@@ -7,6 +7,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import threading
 import time
 
@@ -133,9 +134,24 @@ def complete(system, user, max_tokens=900, json_mode=True, budget_s=40):
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
     def run():
-        text, _ = _call(chain, messages, max_tokens, json_mode, time.time() + budget_s)
-        return text
+        # free models are often briefly busy (429/500/503): go round the chain again after a short pause,
+        # inside the same time budget, before giving up
+        deadline, last = time.time() + budget_s, None
+        for attempt in range(int(os.environ.get("TEXT_RETRIES", "3"))):
+            try:
+                text, _ = _call(chain, messages, max_tokens, json_mode, deadline)
+                return text
+            except Exception as e:
+                last, wait = e, 2 * (attempt + 1)
+                if not BUSY.search(str(e)) or time.time() + wait + 3 > deadline:
+                    break
+                time.sleep(wait)
+        raise last
     return cached(["text", system, user], run)
+
+
+BUSY = re.compile(r"\b(429|500|502|503|529)\b|InternalServerError|RateLimit|overload|busy|unavailable|high demand|"
+                  r"timed? ?out|Timeout|APIConnectionError", re.I)
 
 
 def parse_json(text):

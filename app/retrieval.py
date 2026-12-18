@@ -93,6 +93,26 @@ EMBED_MODEL = os.environ.get("EMBED_MODEL", "BAAI/bge-small-en-v1.5")
 CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache")
 
 
+class Rerank:
+    """A small cross-encoder that rereads the question with each of the top hits and reorders them.
+    RERANK=0 turns it off; if the model cannot load, search runs without it."""
+    MODEL = os.environ.get("RERANK_MODEL", "Xenova/ms-marco-MiniLM-L-6-v2")
+
+    def __init__(self):
+        self.ok = False
+        if os.environ.get("RERANK", "1") == "0":
+            return
+        try:
+            from fastembed.rerank.cross_encoder import TextCrossEncoder
+            self.model = TextCrossEncoder(self.MODEL)
+            self.ok = True
+        except Exception as e:
+            print("Rerank off:", type(e).__name__, str(e)[:120])
+
+    def order(self, question, texts):
+        return list(self.model.rerank(question, texts))
+
+
 class Dense:
     """Meaning-based search: bge-small vectors (fastembed, ONNX, no GPU), cached on disk by a hash of the chunks.
     Optional: if fastembed or the model can't load, search falls back to BM25 alone."""
@@ -134,6 +154,7 @@ class Index:
         self.docs = [tok(f"{c['file']} {c['locator']} {c['meta'].get('subject') or ''} {c['text']}") for c in chunks]
         self.bm25 = BM25Okapi(self.docs)
         self.dense = Dense([f"{c['locator']}: {c['text'][:1500]}" for c in chunks])
+        self.rerank = Rerank()
         wf = {}
         for c in chunks:
             m = c["meta"]
@@ -208,6 +229,18 @@ class Index:
                 for r, (_, i) in enumerate(lst):
                     fused[i] = fused.get(i, 0) + w / (60 + r)
             ranked = sorted(((v, i) for i, v in fused.items()), reverse=True)
+        n = int(os.environ.get("RERANK_N", "5"))
+        if self.rerank.ok and len(ranked) > 1:
+            # rerank the top n (5: the set the answer sees is unchanged, only its order) by reading the question with each passage, then fuse with the search order so
+            # the authority boost and exact clause-number matches still count (reciprocal rank fusion, k=60)
+            head = [i for _, i in ranked[:n]]
+            rs = self.rerank.order(question, [f"{self.chunks[i]['locator']}: {self.chunks[i]['text'][:1000]}" for i in head])
+            by = sorted(range(len(head)), key=lambda j: -rs[j])
+            w = float(os.environ.get("RERANK_W", "2.0"))
+            fused = {i: 1 / (60 + r) for r, i in enumerate(head)}
+            for r, j in enumerate(by):
+                fused[head[j]] += w / (60 + r)
+            ranked = sorted(((v, i) for i, v in fused.items()), reverse=True) + ranked[n:]
         top = [self.chunks[i] for _, i in ranked[:k]]
         return self.follow_refs(self.follow_refs(top, role), role)
 
