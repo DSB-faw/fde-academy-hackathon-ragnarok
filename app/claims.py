@@ -140,7 +140,7 @@ def route(question, user, data_dir, prev_question=None):
             return claim_answer(m.group(0).upper(), q, user, con, data_dir)
 
         # 6. "My claim" with no number.
-        if role == "customer" and re.search(r"(?i)\bmy claims?\b", q) and re.search(r"(?i)status|where|update|progress", q):
+        if role == "customer" and re.search(r"(?i)\bmy\s+(?:(?:latest|last|newest|recent|most\s+recent|current|open|new)\s+){0,2}claims?\b", q) and re.search(r"(?i)status|where|update|progress", q):
             return my_claims(uid, con)
     finally:
         con.close()

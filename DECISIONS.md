@@ -7,12 +7,12 @@
 - **Trade-off:** each new rule type needs parsing code, and an unusual document layout can break a parser.
 - **Revisit when:** a new product line arrives with rules the parsers don't cover.
 
-## Decision 2: BM25 over clause-level chunks plus cross-reference following, no embeddings
+## Decision 2: Hybrid search (BM25 + bge-small vectors) over clause-level chunks, plus cross-reference following
 - **Context:** questions name clauses, sections and circular numbers, and answers often sit one reference away ("see Annexure C").
-- **Options:** dense embeddings; BM25 alone; BM25 with synonyms and reference following.
-- **Chosen because:** on the 13 scenarios that cite a document clause, BM25 puts the deciding clause in the top 5 for 11; following references raises that to 13 of 13. It needs no API key and indexes 747 chunks in seconds.
-- **Trade-off:** paraphrases need hand-written synonyms (e.g. "hauled on a flatbed" to towing, Hinglish "katega" to depreciation).
-- **Revisit when:** recall on new questions drops, at which point a small embedding model can be added as a second retriever.
+- **Options:** dense embeddings alone; BM25 alone; BM25 with synonyms and reference following; BM25 and vectors merged.
+- **Chosen because:** questions name clauses, sections and circular numbers, which keyword search finds exactly, so BM25 carries the most weight. On the 13 scenarios that cite a document clause, BM25 puts the deciding clause in the top 5 for 11, and following references raises that to 13 of 13. Small bge-small vectors are merged in by reciprocal rank fusion (weight 0.5) to help with paraphrases; they run on CPU with no API key, and search falls back to BM25 alone if the model cannot load.
+- **Trade-off:** the vector model must be downloaded on first start, and paraphrases still need hand-written synonyms when vectors are off (e.g. "hauled on a flatbed" to towing, Hinglish "katega" to depreciation).
+- **Revisit when:** recall on paraphrased questions stays low, at which point a cross-encoder reranker over the top 20 is the next step.
 
 ## Decision 3: Read scans and audio with a vision/audio model once, cache by file hash, and trust the image over a hidden text layer
 - **Context:** circular 44's scan carries a hidden text layer that says ₹1,60,000 while the image says ₹1,00,000; the field note, chat, letter and fax exist only as images.

@@ -34,6 +34,10 @@ class Rules:
         self.garage_events = []
         self.register = {}
         self.labour = {}
+        self.towing = None          # Manual 7.3 base limits, then Annexure C endorsements by effective date
+        self.night = None           # Manual 1.16 night-time window
+        self.high_use_km = None     # Manual 4.6 odometer threshold
+        self.addenda = []           # rate card addenda that replace Schedule A by policy start date
         self._parse()
 
     # ------------------------------------------------------------------ helpers
@@ -80,6 +84,9 @@ class Rules:
             if mc:
                 self.metro = [x.strip() for x in re.split(r",| and ", mc.group(1)) if x.strip()]
             self.manual_file = d["file"]
+            self._parse_manual_rules(d)
+        for d in self.docs_of("rate_addendum"):
+            self._parse_addendum(d)
         for c in self.chunks:
             m = c["meta"]
             if m.get("doc_type") == "circular" and m.get("status") == "in_force":
@@ -140,6 +147,80 @@ class Rules:
         g2 = re.search(r"G2 (.*?)(?= G3 )", flat)
         w["ncb_rule"] = g2.group(1) if g2 else None
         self.wordings[v] = w
+
+    def _parse_manual_rules(self, d):
+        """Towing (7.2, 7.3 and the Annexure C endorsements that amend 7.3), the night-time window (1.16) and the
+        high-use odometer threshold (4.6), all read from the manual's own text."""
+        f = d["file"]
+        flat = re.sub(r"\s+", " ", d["text"])
+        eff = re.search(r"Effective (\d{1,2} \w+ \d{4})", flat)
+        tw = re.search(r"reimburses towing up to ₹([\d,]+) per claim when the loss happens within a Metro City, and up to "
+                       r"₹([\d,]+) per claim when it happens anywhere else", flat)
+        if tw:
+            self.towing = {"file": f, "from": parse_date(eff.group(1)) if eff else None,
+                           "metro": money(tw.group(1)), "other": money(tw.group(2)),
+                           "no_deductible": bool(re.search(r"Towing after an admissible loss is reimbursed[^.]*without any "
+                                                           r"deductible", flat)),
+                           "endorsements": []}
+            # an endorsement counts only when its status is Approved, from its effective date (Annexure C, 2.4)
+            for c in self.chunks:
+                if c["file"] != f or not c["locator"].startswith("Annexure C, endorsement"):
+                    continue
+                row = re.search(r"status: (7\.3 .*?)\. An endorsement takes effect", c["text"])
+                if not row:
+                    continue
+                row = row.group(1)
+                amt = re.search(r"₹([\d,]+)", row)
+                approved = c["meta"].get("status") == "in_force" and re.search(r"\bApproved\b", row) \
+                    and not re.search(r"not approved|withdrawn|proposed", row, re.I)
+                which = "other" if re.search(r"outside a Metro City", row, re.I) else \
+                    "metro" if re.search(r"within a Metro City", row, re.I) else None
+                self.towing["endorsements"].append({
+                    "no": c["locator"].split()[-1], "which": which, "limit": money(amt.group(1)) if amt else None,
+                    "from": parse_date(c["meta"].get("effective_from")), "approved": bool(approved),
+                    "status": c["meta"].get("status"), "source": f"{f}, {c['locator']}", "row": row})
+        nt = re.search(r"Night-time loss: A loss that the customer reports as having happened between "
+                       r"(\d{1,2}) ?(AM|PM) and (\d{1,2}) ?(AM|PM)", flat)
+        if nt:
+            h = lambda n, ap: int(n) % 12 + (12 if ap == "PM" else 0)
+            self.night = {"start": h(nt.group(1), nt.group(2)), "end": h(nt.group(3), nt.group(4)),
+                          "label": f"{nt.group(1)} {nt.group(2)} to {nt.group(3)} {nt.group(4)}",
+                          "source": f"{f}, section 1.16", "survey_source": f"{f}, section 4.7"}
+        hu = re.search(r"Where the odometer reading exceeds ([\d,]+) km", flat)
+        if hu:
+            self.high_use_km = {"km": money(hu.group(1)), "source": f"{f}, section 4.6", "strike": f"{f}, section 4.8"}
+
+    def _parse_addendum(self, d):
+        """A rate card addendum that replaces Schedule A for policies starting on or after a date (RC-2027-01 is a
+        scan; its table is read from the cached page image)."""
+        t = d["text"]
+        flat = re.sub(r"\s+", " ", t)
+        start = re.search(r"replace Schedule A of the policy wording for private car policies that start on or after "
+                          r"(\d{1,2} \w+ \d{4})", flat)
+        if not start:
+            return
+        rates = {}
+        for label, key in [("Rubber, nylon and plastic parts", "plastic"), ("Tyres, tubes and batteries", "tyre"),
+                           ("Fibreglass components", "fibreglass"), ("Parts made of glass", "glass")]:
+            m = re.search(re.escape(label) + r"\s*\|?\s*(\d+%|Nil)", flat)
+            if m:
+                rates[key] = 0 if m.group(1) == "Nil" else int(m.group(1).rstrip("%"))
+        unit = lambda n, u: int(n) * (12 if u.startswith("year") else 1)
+        bands = []
+        for m in re.finditer(r"Metal parts, (?:not exceeding (\d+) (months?|years?)|(\d+)(?: (months?|years?))? to (\d+) "
+                             r"(months?|years?)|above (\d+) (months?|years?))\s*\|?\s*(\d+)%", flat):
+            if m.group(1):
+                lo, hi = 0, unit(m.group(1), m.group(2))
+            elif m.group(3):  # "6 months to 1 year", "1 to 2 years": the first unit defaults to the second
+                lo, hi = unit(m.group(3), m.group(4) or m.group(6)), unit(m.group(5), m.group(6))
+            else:
+                lo, hi = unit(m.group(7), m.group(8)), 10 ** 6
+            bands.append((lo, hi, int(m.group(9))))
+        if not rates:
+            return
+        no = re.search(r"Rate Card Addendum ([A-Z0-9-]+)", flat)
+        self.addenda.append({"file": d["file"], "no": no.group(1) if no else d["file"], "from": parse_date(start.group(1)),
+                             "rates": rates, "metal_bands": bands, "source": f"{d['file']}, paragraphs 1 and 3"})
 
     def _parse_circular(self, c):
         t = re.sub(r"\s+", " ", c["text"])
@@ -217,12 +298,40 @@ class Rules:
 
     # ------------------------------------------------------------------ questions the engine answers
     def wording_for(self, start_date):
-        """Clause A2: the wording in force on the policy start date governs the whole policy year."""
+        """Clause A2: the wording in force on the policy start date governs the whole policy year. A rate card
+        addendum in force for that start date (RC-2027-01: policies from 1 January 2027) replaces Schedule A."""
         best = None
         for v, w in self.wordings.items():
             if w["from"] and w["from"] <= start_date and (best is None or w["from"] > best["from"]):
                 best = w
+        if best is None:
+            return None
+        adds = [a for a in self.addenda if a["from"] and a["from"] <= start_date and a["from"] > best["from"]]
+        if adds:
+            a = max(adds, key=lambda a: a["from"])
+            best = dict(best, rates=dict(best["rates"], **a["rates"]), addendum=a)
+            best["rates"]["rubber"] = best["rates"].get("plastic")
+            best["rates"]["battery"] = best["rates"].get("tyre")
+            if len(a["metal_bands"]) >= 6:
+                best["metal_bands"] = a["metal_bands"]
         return best
+
+    def towing_limit(self, metro, on=TODAY):
+        """Manual 7.3 as amended by the Approved endorsements in Annexure C in force on the date of loss."""
+        t = self.towing
+        if not t:
+            return None
+        key = "metro" if metro else "other"
+        limit, srcs, applied = t[key], [f"{t['file']}, section 7.3"], None
+        for e in sorted(t["endorsements"], key=lambda e: e["from"] or dt.date.min):
+            if e["which"] == key and e["approved"] and e["limit"] and e["from"] and e["from"] <= on:
+                limit, applied = e["limit"], e
+        ignored = [e for e in t["endorsements"] if e["which"] == key and e is not applied]
+        if applied:
+            srcs.append(applied["source"])
+        srcs.append(f"{t['file']}, Annexure C")
+        return {"limit": limit, "metro": metro, "applied": applied, "ignored": ignored, "sources": srcs,
+                "no_deductible": t["no_deductible"]}
 
     def current_wording(self, on=TODAY):
         return self.wording_for(on)
@@ -232,6 +341,50 @@ class Rules:
             if lo < months <= hi or (lo == 0 and months <= hi):
                 return r
         return w["metal_bands"][-1][2] if w["metal_bands"] else 0
+
+    # ------------------------------------------------------------------ facts on the claim file
+    def claim_files(self, claim_no, kinds):
+        return [c for c in self.chunks if claim_no in (c["meta"].get("claim_nos") or [])
+                and c["meta"].get("doc_type") in kinds and c["meta"].get("status") not in ("unreadable",)]
+
+    def loss_time(self, claim_no):
+        """The clock time of the loss as the customer gives it in a message, call or letter (Manual 1.16)."""
+        for c in self.claim_files(claim_no, ("customer_chat", "call_recording", "call_transcripts",
+                                             "authorisation_letter", "customer_letter")):
+            m = re.search(r"\bat\s+(?:(?:around|about|approximately|roughly)\s+)?(\d{1,2})(?:[:.](\d{2}))?\s*([ap])\.?\s?m\b",
+                          c["text"], re.I)
+            if m:
+                h = int(m.group(1)) % 12 + (12 if m.group(3).lower() == "p" else 0)
+                return {"hour": h, "minute": int(m.group(2) or 0), "text": re.sub(r"\s+", " ", m.group(0)).strip(),
+                        "source": f"{c['file']}, {c['locator']}"}
+        return None
+
+    def is_night(self, t):
+        n = self.night
+        if not n or not t:
+            return False
+        mins, start, end = t["hour"] * 60 + t["minute"], n["start"] * 60, n["end"] * 60
+        return mins >= start or mins <= end if start > end else start <= mins <= end
+
+    def odometer(self, claim_no):
+        """The odometer reading on the surveyor's field note. A struck-through figure has no effect, and a corrected
+        figure counts only when the surveyor has initialled it (Manual 4.8)."""
+        for c in self.claim_files(claim_no, ("field_note",)):
+            line = re.search(r"Odometer[^:\n]*:\s*([^\n]+)", c["text"])
+            if not line:
+                continue
+            raw = line.group(1)
+            struck = re.findall(r"~~\s*([\d,]+)\s*~~", raw)
+            rest = re.sub(r"~~.*?~~", " ", raw)
+            m = re.search(r"([\d,]{3,})(?:\s+([A-Z]{2,3})\b)?", rest)
+            if not m:
+                continue
+            if struck and not m.group(2):
+                return {"km": None, "struck": [money(x) for x in struck], "raw": raw.strip(),
+                        "source": f"{c['file']}, {c['locator']}", "why": "the correction is not initialled"}
+            return {"km": money(m.group(1)), "struck": [money(x) for x in struck], "initials": m.group(2),
+                    "raw": raw.strip(), "source": f"{c['file']}, {c['locator']}"}
+        return None
 
     def region_of(self, city):
         for r, cities in self.regions.items():

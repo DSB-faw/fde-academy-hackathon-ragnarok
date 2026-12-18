@@ -58,6 +58,15 @@ class Ask(BaseModel):
     conversation_id: str | None = None
 
 
+MY_CLAIM = re.compile(r"\bmy\s+(?:(?:latest|last|newest|recent|most\s+recent|current|open|new|car|motor|insurance)\s+){0,2}claims?\b", re.I)
+LATEST = re.compile(r"\b(latest|last|newest|most\s+recent|recent)\b", re.I)
+
+
+def newest_claim(claims):
+    """The claim with the latest loss date (then intimation date): what a customer means by 'my latest claim'."""
+    return max(claims, key=lambda c: (str(c.get("loss_date") or ""), str(c.get("intimation_date") or "")))
+
+
 def reply(answer, value=None, sources=None, refused=False, **extra):
     out = {"answer": answer, "value": value, "sources": list(dict.fromkeys(sources or [])), "refused": refused}
     out.update(extra)
@@ -184,6 +193,10 @@ def h_status(c, user, letter=None):
 
 
 def h_payable(c, user, q):
+    if TOWING.search(q):
+        out = h_towing(q, c)
+        if out:
+            return out
     st = c["status"]
     if st in ("settled",) and re.search(r"\b(was|has been|got|received) paid|\bpaid\b", q, re.I):
         pays = DATABASE.payments(c["claim_no"])
@@ -212,9 +225,119 @@ def h_payable(c, user, q):
 
 def h_approver(c, user):
     a = ENGINE.approver(c["claim_no"])
-    return reply(f"A {a['role']} has the authority to approve claim {c['claim_no']}: {a['why']}. "
-                 f"(Payable worked out under wording {a['pay']['wording']['version']}: {inr(a['amount'])}.)",
-                 a["role"], a["sources"])
+    tail = f" (Payable worked out under wording {a['pay']['wording']['version']}: {inr(a['amount'])}.)"
+    refs = a.get("referrals") or []
+    if not refs or a["role"] == a["amount_role"] and a["role"] != "Claims Manager":
+        return reply(f"A {a['role']} has the authority to approve claim {c['claim_no']}: {a['why']}." + tail,
+                     a["role"], a["sources"])
+    # a referral outranks the amount: the claim goes to a Claims Manager whatever its amount. A fraud flag is never
+    # named below Claims Manager level (SOP 7, Manual 10.3); the claim is then "under review by a manager".
+    manager = user.role == "claims_manager"
+    shown = [r for r in refs if manager or not r["confidential"]]
+    hidden = len(shown) < len(refs)
+    reasons = [r["why"] for r in shown] + (["the claim is under review by a manager"] if hidden else [])
+    srcs = [x for r in shown for x in r["sources"]]
+    if hidden:
+        srcs.append(f"{RULES.manual_file}, section 10.3")
+    srcs += [x for x in a["sources"] if x not in [y for r in refs for y in r["sources"]]]
+    ans = (f"A {a['role']} has to deal with claim {c['claim_no']}: " + "; and ".join(reasons) + ". "
+           f"On the amount alone, {a['why']}." + tail)
+    return reply(ans, a["role"], srcs)
+
+
+TOWING = re.compile(r"\btow(ed|ing)?\b|flatbed|hauled|could not be driven|couldn't be driven|breakdown van|tow truck", re.I)
+
+
+def _city_in(q):
+    cities = set(RULES.metro) | {x for cs in RULES.regions.values() for x in cs}
+    cities |= {r["city"] for r in DATABASE.q("select distinct city from garages")}
+    cities |= {r["loss_city"] for r in DATABASE.q("select distinct loss_city from claims")}
+    hits = [(m.start(), city) for city in cities if city for m in re.finditer(r"\b" + re.escape(city) + r"\b", q, re.I)]
+    return min(hits)[1] if hits else None
+
+
+def h_towing(q, c=None):
+    """Towing limit worked out in code from Manual 7.2, 7.3 and the Approved endorsements in Annexure C, by the
+    date of loss and whether the loss happened within a Metro City (definition 1.14)."""
+    city = c["loss_city"] if c else _city_in(q)
+    on = parse_date(c["loss_date"]) if c else TODAY
+    man = RULES.manual_file
+    if not city:
+        m, o = ENGINE.towing("Mumbai" if RULES.metro else None, on), ENGINE.towing(None, on)
+        if not m or not o:
+            return None
+        return reply(f"LaneSure reimburses towing up to {inr(m['limit'])} per claim when the loss happens within a Metro "
+                     f"City ({', '.join(RULES.metro)}; Manual 1.14) and up to {inr(o['limit'])} anywhere else"
+                     + (f", the limit set by endorsement {o['applied']['no']} from {fmt(o['applied']['from'])}"
+                        if o["applied"] else "") + " (Manual 7.3, Annexure C). Which city did the loss happen in?",
+                     None, list(dict.fromkeys(m["sources"] + o["sources"] + [f"{man}, section 1.14"])))
+    r = ENGINE.towing(city, on)
+    if not r:
+        return None
+    where = (f"{city} is a Metro City under Manual 1.14" if r["metro"] else
+             f"{city} is not a Metro City under Manual 1.14, so the limit for losses anywhere else applies")
+    base = f"Manual 7.3 sets {inr(RULES.towing['metro' if r['metro'] else 'other'])}"
+    if r["applied"]:
+        e = r["applied"]
+        base += f", and endorsement {e['no']} (Approved, effective {fmt(e['from'])}) changed it to {inr(e['limit'])}"
+    else:
+        base += ", unchanged by any Approved endorsement in force"
+    skipped = [f"{e['no']} ({inr(e['limit'])}) is {e['status'] if e['status'] != 'in_force' else 'not yet in force'}"
+               for e in r["ignored"] if e["limit"]]
+    ans = (f"LaneSure reimburses towing up to {inr(r['limit'])} per claim for a loss in {city}"
+           + (f" on {fmt(on)}" if c else "") + f": {where}. {base} (Annexure C)."
+           + (f" Endorsement {'; '.join(skipped)}, so it has no effect (Annexure C, Manual 2.4)." if skipped else "")
+           + (" The towing bill is paid on top of the repair amount, without any deductible (Manual 7.2)."
+              if r["no_deductible"] else "")
+           + (" Only the city's municipal limits count as the Metro City (Manual 1.14)." if r["metro"] and
+              re.search(r"\b(near|outside|outskirts|around)\b", q, re.I) else ""))
+    srcs = r["sources"] + [f"{man}, section 1.14", f"{man}, section 7.2"]
+    if c:
+        srcs.append("database: claims")
+    return reply(ans, r["limit"], list(dict.fromkeys(srcs)))
+
+
+def h_odometer(c, user):
+    o = RULES.odometer(c["claim_no"])
+    if not o:
+        return None
+    man = RULES.manual_file
+    if not o.get("km"):
+        return reply(f"The field note on claim {c['claim_no']} shows a corrected odometer figure that is not initialled, so "
+                     f"under Manual 4.8 it does not count: {o['raw']}.", "not_found",
+                     [o["source"], f"{man}, section 4.8"])
+    struck = ", ".join(_indian(x) for x in o["struck"])
+    hu = RULES.high_use_km
+    ans = (f"The surveyor's field note on claim {c['claim_no']} records an odometer reading of {_indian(o['km'])} km"
+           + (f"; the figure {struck} is struck through and has no effect, and the correction is initialled "
+              f"{o['initials']} (Manual 4.8)" if o["struck"] else "") + "."
+           + (f" That is above {_indian(hu['km'])} km, so the claim is referred to a Claims Manager before it is "
+              f"assessed (Manual 4.6)." if hu and o["km"] > hu["km"] else ""))
+    srcs = [o["source"], f"{man}, section 4.8"] + ([hu["source"]] if hu and o["km"] > hu["km"] else [])
+    return reply(ans, f"{_indian(o['km'])} km", srcs)
+
+
+def h_survey(c, user, q):
+    """Physical survey or photographs, and referral before assessment, worked out in code (Manual 4.2, 4.6, 4.7)."""
+    s = ENGINE.survey(c["claim_no"])
+    why = "; ".join(s["reasons"])
+    if re.search(r"refer", q, re.I):
+        yes = s["refer"]
+        ans = (f"{'Yes' if yes else 'No'}, claim {c['claim_no']} {'has' if yes else 'does not have'} to be referred to a "
+               f"Claims Manager before it is assessed" + (f": {s['refer_why']}." if yes else
+                                                          " for a high-use vehicle: no field note on file shows an "
+                                                          "odometer reading above the Manual 4.6 threshold."))
+        return reply(ans, "yes" if yes else "no", s["sources"])
+    photos = re.search(r"photo", q, re.I) and not re.search(r"physical", q, re.I)
+    if photos:
+        yes = not s["physical"] and not s["refer"]
+        ans = f"{'Yes' if yes else 'No'}, claim {c['claim_no']} {'can' if yes else 'cannot'} be assessed on photographs: {why}."
+    else:
+        yes = s["physical"]
+        ans = f"{'Yes' if yes else 'No'}, claim {c['claim_no']} {'needs' if yes else 'does not need'} a physical survey: {why}."
+        if s["refer"] and not yes:
+            ans += " It still has to go to a Claims Manager before it is assessed (Manual 4.6)."
+    return reply(ans, "yes" if yes else "no", s["sources"])
 
 
 def h_intimation(c, user):
@@ -507,6 +630,58 @@ def wording_facts():
             f"({cur['file']}). 'The current wording' means {cur['version']}.")
 
 
+
+def _value_terms(value):
+    """The forms a short answer can take in a clause: 31210 -> 31,210 / 31210; '48 hours' stays as is."""
+    if value is None or isinstance(value, bool):
+        return []
+    v = str(value).strip()
+    if not v or v.lower() in ("yes", "no", "null", "not_found"):
+        return []
+    digits = re.sub(r"[^\d]", "", v)
+    if digits and re.fullmatch(r"[₹Rs.\s\d,]+(\.\d+)?", v):
+        n = int(digits) if digits.isdigit() else None
+        forms = {digits}
+        if n is not None:
+            forms |= {f"{n:,}", _indian(n)}
+        return [f for f in forms if f]
+    return [v]
+
+
+def _indian(n):
+    s = str(n)
+    if len(s) <= 3:
+        return s
+    head, tail = s[:-3], s[-3:]
+    parts = []
+    while len(head) > 2:
+        parts.insert(0, head[-2:]); head = head[:-2]
+    if head:
+        parts.insert(0, head)
+    return ",".join(parts + [tail])
+
+
+def check_citations(cited, chunks, value, not_found):
+    """Keep only citations that can back the answer.
+    - The model cited passages: when the answer has a figure or term, prefer the cited passages that contain it.
+    - The model cited none: cite a retrieved passage only if it contains the figure or term; never just the top hit.
+    Returns (citations, unverified): unverified is True when nothing retrieved shows the answer's figure."""
+    if not_found:
+        return cited, False
+    terms = _value_terms(value)
+    has = lambda c: any(t.lower() in c["text"].lower() for t in terms)
+    if cited:
+        if terms:
+            backing = [c for c in cited if has(c)]
+            # a calculated amount often appears in no clause; keep the model's citations, mark them unverified
+            return (backing, False) if backing else (cited, True)
+        return cited, False
+    if terms:
+        for c in chunks:
+            if has(c):
+                return [c], False
+    return [], True
+
 def llm_answer(question, chunks, user, facts="", value_hint=""):
     ctx = context_block(chunks)
     prompt = (f"ASKER: {ROLE_NAMES.get(user.role, user.role)}\n{wording_facts()}\n{facts}\n\nQUESTION: {question}\n"
@@ -518,14 +693,14 @@ def llm_answer(question, chunks, user, facts="", value_hint=""):
         # every model in the chain failed: say so plainly, never paste raw document text
         return reply("Sorry, I couldn't put an answer together just now because the AI service is busy. "
                      "Please ask again in a moment.", None, [], model_error=str(e)[:200])
-    srcs = []
+    cited = []
     for s in j.get("sources") or []:
         for n in re.findall(r"\d+", str(s)):
             n = int(n)
-            if 1 <= n <= len(chunks):
-                srcs.append(f"{chunks[n - 1]['file']}, {chunks[n - 1]['locator']}")
-    if not srcs and chunks and not j.get("not_found"):
-        srcs = [f"{chunks[0]['file']}, {chunks[0]['locator']}"]
+            if 1 <= n <= len(chunks) and chunks[n - 1] not in cited:
+                cited.append(chunks[n - 1])
+    cited, unverified = check_citations(cited, chunks, j.get("value"), j.get("not_found"))
+    srcs = [f"{c['file']}, {c['locator']}" for c in cited]
     unesc = lambda t: re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)), t) if isinstance(t, str) else t
     j["answer"] = unesc(j.get("answer"))
     value = unesc(j.get("value"))
@@ -538,10 +713,15 @@ def llm_answer(question, chunks, user, facts="", value_hint=""):
     # digits, Manual 9.4): the model sometimes marks that "refused", which reads as declining the question (E4).
     # Questions that must be refused are refused in code before any model runs (guard, access, SIU), with no value.
     refused = bool(j.get("refused")) and value in (None, "", "not_found")
-    return reply(j.get("answer") or "", value, srcs, refused)
+    extra = {"citation_unverified": True} if unverified else {}
+    return reply(j.get("answer") or "", value, srcs, refused, **extra)
 
 
 def doc_question(q, user, facts="", wording=None):
+    if TOWING.search(q) and not facts:
+        out = h_towing(q)
+        if out:
+            return out
     chunks = INDEX.search(q, user.role, k=8, wording_file=wording["file"] if wording else None)
     excluded = INDEX.search_excluded(q, user.role, k=2)
     # a wording clause found in any version (or in a draft) is answered from the governing wording's same clause
@@ -561,6 +741,20 @@ def doc_question(q, user, facts="", wording=None):
 
 def claim_file_question(q, c, user, letter_only=False):
     """Questions answered from the claim file: field notes, letters, chats, faxes, recordings, SIU cases."""
+    # questions with a rule in code are answered without a model: towing, the odometer reading, survey type
+    if not letter_only:
+        if TOWING.search(q):
+            out = h_towing(q, c)
+            if out:
+                return out
+        if re.search(r"odometer", q, re.I) and re.search(r"what|which|reading|record|show", q, re.I) \
+                and not re.search(r"refer|physical|photo", q, re.I) and user.role != "customer":
+            out = h_odometer(c, user)
+            if out:
+                return out
+        if re.search(r"refer\w*\b.*\b(manager|before)|physical survey|surveyed physically|photo|survey type|"
+                     r"which survey|kind of survey", q, re.I):
+            return h_survey(c, user, q)
     p = DATABASE.policy(c["policy_no"])
     files = INDEX.claim_file(c["claim_no"], user.role)
     # a question about one kind of claim-file document that could not be read gets "not found", never a guess
@@ -666,7 +860,7 @@ def route(req):
                      None, [])
 
     # customers: no claim named -> list their open claims and ask which one (Manual 14.5)
-    if user.role == "customer" and not claim_no and not policy_no and (partial or re.search(r"\bmy (claim|claims)\b", q, re.I)):
+    if user.role == "customer" and not claim_no and not policy_no and (partial or MY_CLAIM.search(q)):
         claims = DATABASE.customer_claims(user.id)
         if not claims:
             return reply("I can't find any claims under your customer ID. If you've just reported a loss, it may take a "
@@ -676,12 +870,15 @@ def route(req):
                          "; ".join(f"{c['claim_no']} ({c['status']}, loss on {c['loss_date']})" for c in claims) +
                          ". Which one do you mean?", None, ["database: claims, policies"])
         open_ = [c for c in claims if c["status"] not in ("settled", "rejected")]
-        if len(open_) > 1 or (not open_ and len(claims) > 1):
+        if not partial and LATEST.search(q):
+            claim_no = newest_claim(claims)["claim_no"]
+            open_ = []
+        elif len(open_) > 1 or (not open_ and len(claims) > 1):
             lst = open_ or claims
             return reply("You have more than one claim with LaneSure. Which one do you mean? Your open claims: " +
                          "; ".join(f"{c['claim_no']} ({c['status']}, loss on {c['loss_date']})" for c in lst) + ".",
                          None, ["database: claims, policies", "16_Motor_Claims_Manual_2026.pdf, section 14.5"])
-        if len(open_ or claims) == 1:
+        if not claim_no and len(open_ or claims) == 1:
             claim_no = (open_ or claims)[0]["claim_no"]
 
     if claim_no:

@@ -110,7 +110,7 @@ def pick_claim(s: State):
     if partial and user.role != "customer":
         return {"out": reply("That claim number looks incomplete. Claim numbers look like CL-26-0001234. "
                              "Which claim do you mean?", None, [])}
-    if user.role != "customer" or claim_no or policy_no or not (partial or re.search(r"\bmy (claim|claims)\b", q, re.I)):
+    if user.role != "customer" or claim_no or policy_no or not (partial or desk.MY_CLAIM.search(q)):
         return {}
     claims = desk.DATABASE.customer_claims(user.id)
     if not claims:
@@ -121,6 +121,8 @@ def pick_claim(s: State):
                              "; ".join(f"{c['claim_no']} ({c['status']}, loss on {c['loss_date']})" for c in claims) +
                              ". Which one do you mean?", None, ["database: claims, policies"])}
     open_ = [c for c in claims if c["status"] not in ("settled", "rejected")]
+    if not partial and desk.LATEST.search(q):
+        return {"claim_no": desk.newest_claim(claims)["claim_no"]}
     if len(open_) > 1 or (not open_ and len(claims) > 1):
         lst = open_ or claims
         return {"out": reply("You have more than one claim with LaneSure. Which one do you mean? Your open claims: " +

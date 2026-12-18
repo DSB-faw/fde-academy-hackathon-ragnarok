@@ -24,7 +24,7 @@ flowchart LR
     U([Customer / Executive / Manager]) -->|POST /ask| G[Guard: approvals, legal advice, role checks]
     G --> R{Router}
     R -->|claim, policy, garage id| H[Deterministic handlers<br/>status, payable, approver,<br/>intimation, garage, labour]
-    R -->|policy question| S[BM25 search + synonyms<br/>+ cross-reference following]
+    R -->|policy question| S[Hybrid search: BM25 + synonyms<br/>+ bge-small vectors, RRF<br/>+ cross-reference following]
     H --> DB[(Claims DB<br/>read-only, SELECT only)]
     H --> RU[Rules parsed from documents<br/>wordings, SOP, circulars, bulletins]
     S --> IX[(Index of clauses<br/>status: in force / draft / withdrawn / lapsed)]
@@ -38,8 +38,9 @@ flowchart LR
 1. **Ingest** (`app/ingest.py`): every file in `data/` is read (PDF incl. password-protected and scanned pages, Word with tracked changes dropped, Excel incl. hidden sheets, CSV, Markdown, images, audio), split into clause-level chunks, and tagged with type and status (in force, draft, archive, withdrawn, lapsed, proposed, another insurer, unreadable).
 2. **Rules** (`app/rules.py`): limits, rates, deductibles, approval authority, circular overrides, relief periods and garage events are parsed from the documents, never hard-coded, so a changed `DATA_DIR` still works.
 3. **Engine** (`app/engine.py`): payable amount (clause C8), approver, intimation deadline, photo-assessment limit, labour rate.
-4. **Retrieval** (`app/retrieval.py`): BM25 over clause chunks with insurance synonyms (incl. Hinglish), authority boosts by document rank, and following of references ("see Annexure C", "SOP section 6", circular numbers).
+4. **Retrieval** (`app/retrieval.py`): hybrid search over clause chunks. BM25 with insurance synonyms (incl. Hinglish) is merged with bge-small vectors (fastembed, ONNX, no GPU) by reciprocal rank fusion, keywords weighted 1.0 and vectors 0.5. If the vector model cannot load, search falls back to BM25 alone (`DENSE=0` forces this). Then authority boosts by document rank, and following of references ("see Annexure C", "SOP section 6", circular numbers).
 5. **App** (`app/app.py`): guard, router, role-aware access (written authorisations checked against the customer's name), the LLM for wording the reply, and a final scrub of phone and Aadhaar numbers.
+6. **Citations** (`app/desk.py`): the model cites numbered passages, and the code maps each number back to a file and clause. When the answer has a figure or term, only cited passages that contain it are kept; if the model cites nothing, a passage is cited only if it contains the answer. An answer with no backing passage returns `citation_unverified: true` instead of borrowing the top search hit.
 
 ## Run it on your laptop
 
