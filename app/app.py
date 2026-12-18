@@ -36,7 +36,7 @@ import docstore  # noqa: E402
 import db  # noqa: E402
 import claims  # noqa: E402
 import desk  # noqa: E402  the full assistant: rules, payable engine, cited retrieval, role checks
-import graph  # noqa: E402  the same assistant, run as a LangGraph StateGraph
+import graph  # noqa: E402  the same assistant run as a LangGraph StateGraph (tools/graph_parity.py: identical answers)
 import analytics  # noqa: E402  the dashboard's analysis tabs (analytics.sql)
 import newclaims  # noqa: E402  claims customers file in the app (app/new_claims.db)
 
@@ -233,7 +233,8 @@ def ask(req: Ask, request: Request | None = None):
     if person:
         req.user = User(id=person["id"], role=person["role"])
     # Answer with the full assistant (deterministic handlers, role-aware retrieval, masking).
-    return graph.ask(desk.Ask(question=req.question, user=desk.User(id=req.user.id, role=req.user.role),
+    engine = desk if os.environ.get("ASK_ENGINE", "graph") == "desk" else graph  # ASK_ENGINE=desk: the plain engine
+    return engine.ask(desk.Ask(question=req.question, user=desk.User(id=req.user.id, role=req.user.role),
                              conversation_id=req.conversation_id))
 
 

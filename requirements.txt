@@ -10,5 +10,5 @@ anthropic
 python-docx
 numpy
 fastembed
-snowballstemmer
 langgraph
+snowballstemmer
