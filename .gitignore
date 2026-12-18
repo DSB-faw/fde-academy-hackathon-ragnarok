@@ -16,3 +16,4 @@ app/cache/answers.json
 ~$*
 index/
 logs/
+app/cache/vectors_*.npy

@@ -64,12 +64,39 @@ def _client(base_url, key_env):
     return OpenAI(base_url=base_url, api_key=key, timeout=45, max_retries=0)
 
 
+def _anthropic_call(model, key_env, messages, max_tokens, deadline):
+    """Claude through the Anthropic SDK (Messages API). Used for LLM_CHAIN entries whose base is 'anthropic'."""
+    import anthropic
+    client = anthropic.Anthropic(api_key=os.environ[key_env], timeout=max(10, deadline - time.time()), max_retries=0)
+    system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
+    turns = [m for m in messages if m["role"] != "system"]
+    resp = client.beta.messages.create(
+        model=model, max_tokens=max(max_tokens, 4000), system=system, messages=turns,
+        output_config={"effort": os.environ.get("CLAUDE_EFFORT", "low")},
+        betas=["server-side-fallback-2026-07-01"], fallbacks="default")
+    if resp.stop_reason == "refusal":
+        raise RuntimeError("Claude declined")
+    return "".join(b.text for b in resp.content if b.type == "text").strip()
+
+
 def _call(chain, messages, max_tokens, json_mode, deadline):
     errors = []
     for base_url, model, key_env in chain:
         if time.time() > deadline:
             errors.append("out of time")
             break
+        if base_url == "anthropic":
+            if not os.environ.get(key_env):
+                errors.append(f"{model}: no key")
+                continue
+            try:
+                text = _anthropic_call(model, key_env, messages, max_tokens, deadline)
+                if text:
+                    return text, model
+                errors.append(f"{model}: empty")
+            except Exception as e:
+                errors.append(f"{model}: {type(e).__name__} {str(e)[:120]}")
+            continue
         client = _client(base_url, key_env)
         if client is None:
             errors.append(f"{model}: no key")

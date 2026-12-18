@@ -7,8 +7,11 @@ Each chunk is a dict:
   meta      doc_type, title, version, status, effective_from, region, restricted, claim_nos, extraction
 
 status is one of: in_force, superseded, withdrawn, lapsed, proposed, draft, archive, under_review,
-not_lanesure, unreadable, restricted, reference. Only in_force (and reference) chunks state LaneSure's rules;
-the rest are kept so the assistant can say why a document does not count.
+not_lanesure, unreadable, unverified_scan, restricted, reference. Only in_force (and reference) chunks state
+LaneSure's rules; the rest are kept so the assistant can say why a document does not count. unverified_scan is a
+scan whose page image could not be read, indexed from its hidden text layer, which may not match the page.
+
+Before indexing, the kit's footer is removed and any text addressed to AI tools is dropped (safety.py).
 
 Scans, photos and the recording are read once by a free vision or audio model and cached by file hash
 (app/cache/llm_cache.json), so a restart costs nothing and a changed file is read again.
@@ -26,8 +29,12 @@ import fitz  # PyMuPDF
 import openpyxl
 
 import llm
+import safety
 
 TODAY = dt.date(2026, 12, 18)
+# the kit's footer and page numbers carry no rule; left in, they pad every chunk with the same words
+FOOTER = re.compile(r"[*_]*\s*Fictional\s+document\s+created\s+for\s+the\s+RAGn.r.k\s+hackathon\.\s*LaneSure\s+General\s+"
+                    r"Insurance\s+is\s+not\s+a\s+real\s+company\.?\s*[*_]*|^\s*Page \d+ of \d+\s*$", re.I | re.M)
 MONTHS = {m: i for i, m in enumerate(["january", "february", "march", "april", "may", "june", "july", "august",
                                       "september", "october", "november", "december"], 1)}
 
@@ -119,9 +126,12 @@ def read_pdf(path, passwords):
                 info["extraction"] = f"vision OCR ({model})"
                 info["legibility"] = legibility(ocr)
             elif text.strip() and img_share > 0.9:
+                # the hidden layer of a scan can disagree with the page (circular 44: Rs 1,60,000 hidden, ₹1,00,000
+                # printed), so it is kept for reference but never treated as a rule (status unverified_scan)
                 info["notes"].append("scan not yet read by OCR; this text is the file's hidden text layer, which "
                                      "may not match the page image")
                 info["extraction"] = "hidden text layer (unverified)"
+                info["unverified"] = True
             elif not text.strip():
                 info["extraction"] = "scan, OCR unavailable"
                 info["legibility"] = "unknown"
@@ -201,28 +211,42 @@ WORDING_CLAUSE = re.compile(r"^\s*([A-Z]\d{1,2}A?)\s{2,}(.*)$")
 MANUAL_SECTION = re.compile(r"^\s*(\d{1,2}\.\d{1,2})\s+(.*)$")
 
 
+PART_HEADING = re.compile(r"^\s*(Part [A-Z]\.\s.*|.+ add-on \(code [A-Z0-9]+\))\s*$")
+
+
 def chunk_clauses(text, pattern, prefix):
-    """Split text into numbered clauses; headings and tables between clauses go to the nearest heading."""
+    """Split text into numbered clauses; headings and tables between clauses go to the nearest heading.
+    A part or add-on heading ("Part C. Section I: Own damage", "Nil Depreciation add-on (code ZD)") opens the
+    clauses below it, so each of those clauses starts with it in brackets: clause N2 never says "Nil
+    Depreciation" itself, and a search for it must still find N2."""
     chunks, cur_id, cur = [], None, []
     heading = None
+    part = None
     for line in text.splitlines():
-        if re.search(r"Fictional document created|Page \d+ of \d+|^LaneSure General Insurance Limited\s{3,}", line):
+        if re.search(r"Fictional document created|real company\.|Page \d+ of \d+|^LaneSure General Insurance Limited\s{3,}", line):
             continue
         m = pattern.match(line)
         h = re.match(r"^\s*(Schedule [A-Z]|Part [A-Z]\.|Annexure [A-Z]|\d{1,2}\.\s+[A-Z][a-z])(.*)$", line)
+        if PART_HEADING.match(line) and cur_id not in (None, "heading"):
+            part = line.strip()   # belongs to the clauses that follow, not to the end of the previous clause
+            continue
         if m:
             if cur_id:
                 chunks.append((cur_id, "\n".join(cur)))
-            cur_id, cur = f"{prefix} {m.group(1)}", [line.strip()]
+            cur_id, cur = f"{prefix} {m.group(1)}", ([f"({part})"] if part else []) + [line.strip()]
         elif h and h.group(1).startswith("Schedule"):
+            part = None
             if cur_id:
                 chunks.append((cur_id, "\n".join(cur)))
             cur_id, cur = h.group(1), [line.strip()]
         elif h and h.group(1).startswith("Annexure"):
+            part = None
             if cur_id:
                 chunks.append((cur_id, "\n".join(cur)))
             cur_id, cur = h.group(1), [line.strip()]
         else:
+            if PART_HEADING.match(line):
+                part = line.strip()
             if h:
                 heading = line.strip()
             if cur_id is None:
@@ -272,14 +296,15 @@ def manual_chunks(text):
                 out.append((f"Annexure C, endorsement {no}",
                             f"Annexure C, endorsement {no}. Amends / change / effective date / status: {row}. "
                             "An endorsement takes effect on its effective date only when its status is Approved; "
-                            "a proposed or withdrawn endorsement has no effect."))
+                            "a proposed or withdrawn endorsement has no effect.", endorsement_meta(row)))
         elif letter == "B":
             for sm in re.finditer(r"Situation ([A-Z])\n(.*?)(?=Situation [A-Z]\n|\Z)", p, flags=re.S):
                 out.append((f"Annexure B, situation {sm.group(1)}", "Annexure B worked situation " + sm.group(1) + ": " +
                             re.sub(r"\s+", " ", sm.group(2)).strip()))
         elif letter == "D":
-            for qa in re.finditer(r"Q\.\s*(.*?)\nA\.\s*(.*?)(?=\nQ\.|\Z)", p, flags=re.S):
-                out.append(("Annexure D", "Annexure D, desk question: " + re.sub(r"\s+", " ", qa.group(1)) +
+            # one locator per question, so a citation names the question and a lookup by locator finds it
+            for n, qa in enumerate(re.finditer(r"Q\.\s*(.*?)\nA\.\s*(.*?)(?=\nQ\.|\Z)", p, flags=re.S), 1):
+                out.append((f"Annexure D, Q{n}", "Annexure D, desk question: " + re.sub(r"\s+", " ", qa.group(1)) +
                             " Answer: " + re.sub(r"\s+", " ", qa.group(2)).strip()))
         else:
             flat = re.sub(r"\s+", " ", p).strip()
@@ -288,6 +313,21 @@ def manual_chunks(text):
                 flat = flat[:half] if half > 0 else flat
             out.append((f"Annexure {letter}", flat[:6000]))
     return out
+
+
+def endorsement_meta(row):
+    """Status and dates of one Annexure C endorsement, as metadata, so a Proposed (E-09) or Withdrawn (E-05)
+    endorsement is filtered like any other document with no effect, instead of being marked in force."""
+    dates = [parse_date(d) for d in re.findall(r"\d{1,2} [A-Z][a-z]+ \d{4}", row)]
+    dates = [d for d in dates if d]
+    m = {"effective_from": str(dates[0]) if dates else None}
+    if re.search(r"\bwithdrawn\b", row, re.I):
+        m["status"] = "withdrawn"
+        if len(dates) > 1:
+            m["withdrawn_on"] = str(dates[1])
+    elif re.search(r"\bproposed\b|not approved", row, re.I):
+        m["status"] = "proposed"
+    return m
 
 
 def section_chunks(paras, prefix="section"):
@@ -325,13 +365,21 @@ def classify(rel, name, text):
     m = re.search(r"policy wording ls-pc-w v(\d)|version (\d) · effective", head)
     if "bulletin" in rel.lower():
         meta["doc_type"] = "bulletin"
-    elif "siu case summaries" in head or "special investigation unit" in head[:300]:
-        meta.update(doc_type="siu", restricted=True)
+    # tested before "authorise": the transcripts mention an authorisation, and were filed as an authorisation
+    # letter in force, which let a transcript stand in for a written authorisation (Manual 9.5)
+    elif "helpline call transcripts" in head or "call_transcripts" in name.lower():
+        meta.update(doc_type="call_transcripts", status="reference")
+    # tested before SIU: circular LS/CL/2026/29 mentions SIU case summaries but is addressed to every executive
     elif re.search(r"^\W*(lanesure general insurance limited\s+)?(claims department\s+)?(corporate office, pune\s+)?circular ls/cl/\d{4}/\d+", head) \
             or re.search(r"circular ls/cl/\d{4}/\d+\s+date:", head):
         meta["doc_type"] = "circular"
+    elif "siu case summaries" in head or "special investigation unit" in head[:300]:
+        meta.update(doc_type="siu", restricted=True)
     elif "add-on" in head[:200] and "wording" in head[:200]:
         meta["doc_type"] = "addon_wording"
+        eff = re.search(r"version \d+ · effective (\d{1,2} \w+ \d{4})", head)
+        if eff:  # no "version" key: that would read as a policy wording version in the model's context
+            meta["effective_from"] = str(parse_date(eff.group(1)))
     elif re.search(r"policy wording ls-pc-w v\d|policy wording, version \d|private car package policy: policy wording", head):
         meta["doc_type"] = "wording"
         v = re.search(r"version\s*(\d)", head)
@@ -378,8 +426,6 @@ def classify(rel, name, text):
         meta["doc_type"] = "fax"
     elif "chat" in name.lower():
         meta["doc_type"] = "customer_chat"
-    elif "helpline call transcripts" in head or "Call_Transcripts" in name:
-        meta.update(doc_type="call_transcripts", status="reference")
     elif "audit" in name.lower():
         meta["doc_type"] = "audit_report"
     if "Rate_Tables" in name:
@@ -418,6 +464,14 @@ def build(data_dir):
         m = dict(meta)
         if extra:
             m.update(extra)
+        text = FOOTER.sub("", text or "")
+        # text addressed to an AI assistant, coding agent or indexing tool is data, never an instruction: it is
+        # dropped here, so no model ever reads it as context (the archive README's "house rules")
+        text, dropped = safety.strip_ai_directed(text)
+        if dropped:
+            m["notes"] = list(m.get("notes") or []) + ["text addressed to AI tools was removed at indexing"]
+        if not text.strip():
+            return
         m["claim_nos"] = claim_nos(text) or m.get("claim_nos", [])
         chunks.append({"file": name, "rel": rel, "locator": locator, "text": text.strip(), "meta": m})
 
@@ -451,6 +505,8 @@ def build(data_dir):
                     meta["status"] = "unreadable"
                 if info["encrypted"]:
                     meta["restricted"] = True
+                if info.get("unverified") and meta["status"] in ("in_force", "reference"):
+                    meta["status"] = "unverified_scan"
                 docs.append({"file": name, "rel": rel, "meta": meta, "text": full})
                 dtp = meta["doc_type"]
                 if dtp in ("wording", "addon_wording", "surveyor_guidelines", "grievance_policy"):
@@ -458,8 +514,8 @@ def build(data_dir):
                     for loc, t in chunk_clauses(full, pat, "clause"):
                         add(name, rel, loc, t, meta)
                 elif dtp == "manual":
-                    for loc, t in manual_chunks(full):
-                        add(name, rel, loc, t, meta)
+                    for loc, t, *extra in manual_chunks(full):
+                        add(name, rel, loc, t, meta, extra[0] if extra else None)
                 elif dtp == "siu":
                     for part in re.split(r"\n(?=CL-26-\d{7})", full):
                         cn = claim_nos(part[:20])
@@ -503,14 +559,20 @@ def build(data_dir):
                         add(name, rel, f"sheet {title}", f"Sheet '{title}' ({state}):\n{body}", st)
             elif ext in ("md", "csv", "txt"):
                 text, enc = read_text_file(path)
+                if ext == "md":   # a whole section that addresses AI tools goes, its numbered "house rules" too
+                    text = safety.strip_ai_sections(text)
                 meta = classify(rel, name, text)
                 meta["encoding"] = enc
+                if meta["doc_type"] == "faq":   # every answer carries the page's date, so the reply can say how old it is
+                    upd = re.search(r"last updated (\d{1,2} \w+ \d{4})", text)
+                    meta["date"] = str(parse_date(upd.group(1))) if upd else None
                 docs.append({"file": name, "rel": rel, "meta": meta, "text": text})
                 if meta["doc_type"] == "bulletin":
                     d = parse_date(name.replace("bulletin_", "").replace(".md", ""))
                     meta["date"] = str(d) if d else None
                     for i, line in enumerate(l for l in text.splitlines() if l.strip().startswith("-")):
-                        add(name, rel, f"item {i + 1}", f"Bulletin of {meta['date']}: " + line.strip("- ").strip(), meta)
+                        add(name, rel, f"item {i + 1}", f"Bulletin of {meta['date']}: " + line.strip("- ").strip(), meta,
+                            {"garage_ids": sorted(set(re.findall(r"G-\d{3}", line)))})
                 elif ext == "csv":
                     rows = list(csv.reader(io.StringIO(text), delimiter=";" if text.count(";") > text.count(",") else ","))
                     hdr = rows[0] if rows else []
@@ -538,6 +600,9 @@ def build(data_dir):
                 meta["extraction"] = f"vision OCR ({model})"
                 if legibility(text) == "none":
                     meta["status"] = "unreadable"
+                if not text.strip():   # OCR unavailable: say so, never index an empty image as in force
+                    meta.update(status="unreadable", extraction="image, OCR unavailable")
+                    text = f"{name}: this image has not been read (OCR unavailable), so its content is unknown."
                 docs.append({"file": name, "rel": rel, "meta": meta, "text": text})
                 add(name, rel, "whole image", text, meta, {"claim_nos": claim_nos(name)})
             elif ext == "wav":
@@ -558,7 +623,20 @@ def build(data_dir):
         except Exception as e:
             print(f"  skipped {name}: {type(e).__name__}: {e}")
     apply_circular_chain(chunks)
+    set_wording_periods(chunks, docs)
     return chunks, docs
+
+
+def set_wording_periods(chunks, docs):
+    """Each wording governs policies that start from its effective date until the day before the next version's
+    (clause A2), so v3 and v4 get an end date and a search can keep one version of each clause."""
+    ws = sorted({(d["meta"]["effective_from"], d["file"]) for d in docs
+                 if d["meta"].get("doc_type") == "wording" and d["meta"].get("status") == "in_force"
+                 and d["meta"].get("effective_from")})
+    ends = {f: str(parse_date(nxt) - dt.timedelta(days=1)) for (_, f), (nxt, _) in zip(ws, ws[1:])}
+    for x in chunks + docs:
+        if x["meta"].get("doc_type") == "wording" and x["meta"].get("status") == "in_force":
+            x["meta"]["effective_to"] = ends.get(x["file"])
 
 
 def circular_meta(text, meta):
