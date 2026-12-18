@@ -26,9 +26,23 @@ def _readonly_authorizer(action, *args):
     return sqlite3.SQLITE_OK if action in allowed else sqlite3.SQLITE_DENY
 
 
+MANAGER_ONLY_COLUMNS = {"fraud_flag"}   # SOP 7, Manual 10.3
+
+
+def _authorizer_for(role):
+    """Read-only, and below Claims Manager every read of a manager-only column comes back NULL, so even
+    SELECT * or a column picked up through a view or join can't show a fraud flag."""
+    def auth(action, arg1=None, arg2=None, *rest):
+        if action == sqlite3.SQLITE_READ and role != "claims_manager" and (arg2 or "").lower() in MANAGER_ONLY_COLUMNS:
+            return sqlite3.SQLITE_IGNORE
+        return _readonly_authorizer(action)
+    return auth
+
+
 class DB:
     def __init__(self, data_dir):
         path = os.path.join(data_dir, "database", "lanesure_claims.db")
+        self.path = path
         self.conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.set_authorizer(_readonly_authorizer)
@@ -99,7 +113,14 @@ grievances(grievance_id, customer_id, claim_no, raised_on, channel, text, status
             raise ValueError("only reading is allowed")
         if role != "claims_manager" and re.search(r"(?i)fraud_flag", s):
             raise PermissionError("fraud flags are shown only to Claims Managers")
-        rows = self.q(s)
+        # its own read-only connection with the asker's role in the authorizer (the shared one stays untouched)
+        con = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True)
+        con.row_factory = sqlite3.Row
+        con.set_authorizer(_authorizer_for(role))
+        try:
+            rows = [dict(r) for r in con.execute(s).fetchall()]
+        finally:
+            con.close()
         if role in MASKED_ROLES:
             for r in rows:
                 for k in list(r):

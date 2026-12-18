@@ -9,6 +9,7 @@ How a question is handled (see README for the diagram):
                 claim-file questions (scans, chats, recordings) and counts over the database
   4. answer     every reply carries the value, the sources down to the clause, and nothing the role may not see
 """
+import datetime as dt
 import json
 import os
 import re
@@ -20,6 +21,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 
 import llm  # loads app/.env first
+import safety
 from desk_db import DB, mask
 from engine import Engine, inr
 from ingest import TODAY, build, parse_date
@@ -36,6 +38,8 @@ RULES = Rules(CHUNKS, DOCS)
 DATABASE = DB(DATA_DIR)
 ENGINE = Engine(RULES, DATABASE)
 INDEX = Index(CHUNKS)
+# every document number the data room itself holds; a reply that cites any other (MC-2026/09) loses that sentence
+KNOWN_REFS = safety.known_refs(c["text"] for c in CHUNKS)
 print(f"Ready: {len(CHUNKS)} chunks from {len(DOCS)} files in {time.time() - _t:.0f} s")
 
 CONV = {}          # conversation_id -> {"claim_no", "policy_no", "garage_id", "last"}
@@ -96,7 +100,7 @@ def scrub_reply(out, role):
             AADHAAR.sub(lambda m: "XXXX XXXX " + m.group(3), out.get(k) or "")
     if isinstance(out.get("value"), str):
         out["value"] = AADHAAR.sub(lambda m: "XXXX XXXX " + m.group(3), out["value"])
-    return out
+    return safety.scrub_unknown_refs(out, KNOWN_REFS)
 
 
 # ------------------------------------------------------------------------------------------- guard
@@ -295,6 +299,151 @@ def h_labour(gid, q):
     return reply(ans, r["rate"], r["sources"])
 
 
+MONTH_NAMES = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+               "november", "december"]
+
+
+def fmt(d):
+    return f"{d.day} {d.strftime('%B %Y')}"
+
+
+def doc_text(doc_type):
+    d = next((d for d in DOCS if d["meta"].get("doc_type") == doc_type and d["meta"].get("status") == "in_force"), None)
+    return (d["file"], re.sub(r"\s+", " ", d.get("text") or "")) if d else (None, "")
+
+
+def grievance_days():
+    """(file, days to acknowledge, days to resolve) from the Grievance Redressal Policy, clause R2."""
+    f, t = doc_text("grievance_policy")
+    m = re.search(r"acknowledges every grievance within (\d+) working days and resolves it within (\d+) days", t)
+    return (f, int(m.group(1)), int(m.group(2))) if m else (f, None, None)
+
+
+def call_date(text):
+    """The date spoken on a recorded call ('Wednesday, the 9th of December'); the year is the latest not after today."""
+    months = "|".join(MONTH_NAMES)
+    m = re.search(r"(?i)\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(" + months + r")\b(?:,?\s+(\d{4}))?", text or "")
+    if not m:
+        return None
+    day, mon = int(m.group(1)), MONTH_NAMES.index(m.group(2).lower()) + 1
+    if m.group(3):
+        return dt.date(int(m.group(3)), mon, day)
+    d = dt.date(TODAY.year, mon, day)
+    return d if d <= TODAY else dt.date(TODAY.year - 1, mon, day)
+
+
+def h_complaint(c, user):
+    """By when must a complaint on this claim be resolved? A complaint made on a recorded call is raised on the call
+    date (Manual 11.2); otherwise the open grievance's date. Then clause R2's days."""
+    gfile, ack, days = grievance_days()
+    if not days:
+        return None
+    raised = how = None
+    srcs = []
+    for f in INDEX.claim_file(c["claim_no"], user.role):
+        if f["meta"].get("doc_type") == "call_recording" and f["meta"].get("status") != "unreadable" \
+                and re.search(r"complain", f["text"], re.I):
+            raised = call_date(f["text"])
+            if raised:
+                how = (f"the complaint was made on a recorded helpline call on {fmt(raised)}, so it counts as raised "
+                       "that day (Manual 11.2)")
+                srcs = [f"{f['file']}, {f['locator']}", f"{RULES.manual_file}, section 11.2"]
+                break
+    if raised is None:
+        g = DATABASE.one("select min(raised_on) d from grievances where claim_no=? and status='open'", c["claim_no"])
+        if g and g["d"]:
+            raised = parse_date(g["d"])
+            how, srcs = f"the open grievance on it was raised on {fmt(raised)}", ["database: grievances"]
+    if raised is None:
+        return None
+    due = raised + dt.timedelta(days=days)
+    ans = (f"LaneSure must resolve that complaint by {fmt(due)}: {how}, and the Grievance Redressal Policy (clause R2) "
+           f"gives {days} days to resolve a grievance, after acknowledging it within {ack} working days.")
+    if due < TODAY:
+        ans += " That date has already passed."
+    return reply(ans, fmt(due), srcs + [f"{gfile}, clause R2", "database: claims"])
+
+
+# ------------------------------------------------------------------------------------------- record checks
+
+def _approval_dates():
+    """Claim number -> date of its approval email (12_Approval_Emails.csv)."""
+    out = {}
+    for c in CHUNKS:
+        if c["meta"].get("doc_type") == "approval_emails":
+            m = re.search(r"sent_on: (\d{4}-\d{2}-\d{2})", c["text"])
+            for cn in c["meta"].get("claim_nos", []):
+                if m and (cn not in out or m.group(1) < out[cn]):
+                    out[cn] = m.group(1)
+    return out
+
+
+APPROVAL_SENT = _approval_dates()
+
+
+def record_notes(c, user):
+    """Where this claim's record disagrees with LaneSure's rules, say so to staff (hackathon/DATA.md: do not trust
+    one field blindly). Fraud notes go to Claims Managers only (SOP 7). A check never changes the short answer."""
+    if user.role not in ("claims_executive", "claims_manager"):
+        return []
+    notes = []
+    p = DATABASE.policy(c["policy_no"]) or {}
+    if c["status"] == "rejected" and "late" in (c.get("rejection_reason") or "").lower():
+        r = ENGINE.intimation(c["claim_no"])
+        if r.get("on_time"):
+            notes.append(f"The record gives late intimation as the rejection reason, but by the rules the claim was on "
+                         f"time ({r['why']}).")
+    _, addon_text = doc_text("addon_wording")
+    n4 = re.search(r"N4 This add-on can be bought only for a car that is not more than (\d+) years old", addon_text)
+    if n4 and "ZD" in (p.get("addons") or "").split(",") and p.get("registration_date") and p.get("start_date"):
+        reg, start = parse_date(p["registration_date"]), parse_date(p["start_date"])
+        if reg and start and (start - reg).days / 365.25 > int(n4.group(1)):
+            notes.append(f"The policy record carries Nil Depreciation, but clause N4 of the add-on wording allows it only "
+                         f"on cars up to {n4.group(1)} years old at the policy start, and this car was "
+                         f"{(start - reg).days / 365.25:.1f} years old. Amounts follow the policy record; the add-on "
+                         "sale should be reviewed.")
+    for s in DATABASE.survey(c["claim_no"]):
+        sd = parse_date(s.get("survey_date"))
+        if sd and sd > TODAY:
+            notes.append(f"Survey {s['survey_id']} is dated {fmt(sd)}, after today, so that date can't be right.")
+    if c.get("mode") == "cashless" and c.get("garage_id") and parse_date(c.get("intimation_date")):
+        on = parse_date(c["intimation_date"])
+        status, _, _, _ = RULES.garage_status(c["garage_id"], on)
+        if status is False:
+            notes.append(f"The claim is marked cashless, but garage {c['garage_id']} was not in the cashless network on "
+                         f"{fmt(on)} (network register and bulletins), so it should be a reimbursement.")
+    pays = DATABASE.payments(c["claim_no"])
+    sent = APPROVAL_SENT.get(c["claim_no"])
+    if pays and sent and min(x["paid_on"] for x in pays) < sent:
+        notes.append(f"The payment on {min(x['paid_on'] for x in pays)} is dated before the approval email of {sent}.")
+    _, _, gdays = grievance_days()
+    for g in DATABASE.q("select raised_on from grievances where claim_no=? and status='open'", c["claim_no"]):
+        rd = parse_date(g["raised_on"])
+        if gdays and rd and (TODAY - rd).days > gdays:
+            notes.append(f"An open grievance on this claim was raised on {fmt(rd)}, more than {gdays} days ago, past "
+                         "the resolution time in the Grievance Redressal Policy (clause R2).")
+    if user.role == "claims_manager" and c.get("fraud_flag") and c["status"] in ("approved", "settled"):
+        appr = DATABASE.staff(c.get("approver_id")) if c.get("approver_id") else None
+        if appr and appr.get("role") == "claims_executive":
+            notes.append("The claim carries a fraud flag but was approved by a Claims Executive; SOP section 7 refers a "
+                         "flagged claim to a Claims Manager.")
+    return notes
+
+
+def with_notes(out, c, user):
+    if not out or out.get("refused"):
+        return out
+    try:
+        found = record_notes(c, user)
+    except Exception as e:  # a check must never break an answer
+        print("record check failed:", type(e).__name__, e)
+        found = []
+    if found:
+        out["answer"] = out["answer"].rstrip() + "\n\nRecord check: " + " ".join(found)
+        out["record_notes"] = found
+    return out
+
+
 # ------------------------------------------------------------------------------------------- AI-backed handlers
 
 SYSTEM = """You are the claims desk assistant of LaneSure General Insurance, a motor insurer. Today is 18 December 2026.
@@ -323,7 +472,9 @@ def context_block(chunks):
         if m.get("region"):
             tags.append(f"region {m['region']}")
         if m.get("withdrawn_on"):
-            tags.append(f"withdrawn from {m['withdrawn_on']} by circular {m.get('withdrawn_by')}")
+            tags.append(f"withdrawn from {m['withdrawn_on']}" + (f" by circular {m['withdrawn_by']}" if m.get("withdrawn_by") else ""))
+        if m.get("doc_type") == "wording" and m.get("effective_to"):
+            tags.append(f"governs policies starting up to {m['effective_to']}")
         if m.get("tracked_changes"):
             tags.append("tracked changes not accepted; text shown as issued")
         if m.get("extraction") and "OCR" in str(m.get("extraction")):
@@ -331,6 +482,9 @@ def context_block(chunks):
         text = c["text"]
         if status == "unreadable":
             text = "[This document could not be read. Its content is unknown and must not be guessed.]"
+        elif status == "unverified_scan":
+            text = ("[This scan's page image has not been read; the only text is its hidden text layer, which can "
+                    "differ from what the page shows. Do not rely on it or quote its figures.]")
         lines.append(f"[{i}] {c['file']}, {c['locator']} ({'; '.join(t for t in tags if t)})\n{text[:2500]}")
     return "\n\n".join(lines)
 
@@ -372,7 +526,7 @@ def llm_answer(question, chunks, user, facts="", value_hint=""):
 
 
 def doc_question(q, user, facts="", wording=None):
-    chunks = INDEX.search(q, user.role, k=8)
+    chunks = INDEX.search(q, user.role, k=8, wording_file=wording["file"] if wording else None)
     excluded = INDEX.search_excluded(q, user.role, k=2)
     # a wording clause found in any version (or in a draft) is answered from the governing wording's same clause
     w = wording or RULES.current_wording()
@@ -406,8 +560,8 @@ def claim_file_question(q, c, user, letter_only=False):
                              [f"{d0['file']}, {d0['locator']}", "16_Motor_Claims_Manual_2026.pdf, section 2.8"])
     files = [dict(f, text=redact(strip_injection(f["text"])[0] if f["meta"].get("doc_type") not in
                                  ("field_note", "authorisation_letter") else f["text"], user.role)) for f in files]
-    rules = INDEX.search(q, user.role, k=6)
     w = RULES.wording_for(parse_date(p["start_date"]))
+    rules = INDEX.search(q, user.role, k=6, wording_file=w["file"] if w else None)
     sv = DATABASE.survey(c["claim_no"])
     facts = (f"CLAIM RECORD (database: claims, policies, surveys): claim {c['claim_no']}, status {c['status']}, cause "
              f"{c['cause']}, loss {c['loss_date']} in {c['loss_city']}, intimated {c['intimation_date']}, garage "
@@ -421,7 +575,7 @@ def claim_file_question(q, c, user, letter_only=False):
 
 
 SQL_SYSTEM = """You write one SQLite SELECT statement that answers a question about LaneSure's claims database.
-Today is 2026-12-18. Statuses: intimated, surveyed, assessed, approved, settled, rejected, referred ('referred' means waiting for a Claims Manager). Cities are stored capitalised, e.g. 'Pune'.
+Today is 2026-12-18. Name the columns you need; never write SELECT *. Statuses: intimated, surveyed, assessed, approved, settled, rejected, referred ('referred' means waiting for a Claims Manager). Cities are stored capitalised, e.g. 'Pune'.
 SCHEMA:
 {schema}
 Reply with JSON only: {{"sql": "SELECT ...", "explain": "one sentence on what the query counts"}}"""
@@ -433,6 +587,8 @@ def count_question(q, user):
     try:
         j = llm.parse_json(llm.complete(SQL_SYSTEM.format(schema=DATABASE.SCHEMA), f"QUESTION: {q}", max_tokens=400))
         rows = DATABASE.safe_select(j["sql"], user.role)
+        if user.role != "claims_manager":   # read as NULL by the authorizer; drop the empty column too
+            rows = [{k: v for k, v in r.items() if k.lower() != "fraud_flag"} for r in rows]
     except PermissionError as e:
         return reply(f"I can't share that: {e}.", None, [], True)
     except Exception as e:
@@ -530,6 +686,12 @@ def route(req):
                 return h_status(c, user, letter)
             return reply("The written authorisation on file lets me share only this claim's status and payable "
                          "amount with you (Manual 9.5).", None, [f"{letter['file']}, {letter['locator']}"], True)
+        # a complaint deadline is a date sum (call date + clause R2), answered without a model
+        if re.search(r"complain|grievance", q, re.I) and \
+                re.search(r"resolve|deadline|by (what|which) date|by when|respond|reply", q, re.I):
+            out = h_complaint(c, user)
+            if out:
+                return out
         if re.search(r"letter|authori[sz]ation|aadhaar|fax|chat|message|recording|recorded|call|field note|odometer|"
                      r"handwritten|time .*loss|what time|\bsiu\b|physical survey|refer", q, re.I):
             return claim_file_question(q, c, user)
@@ -537,14 +699,15 @@ def route(req):
             return h_contact(c, user, q)
         if re.search(r"remark|surveyor (said|wrote|noted)|survey note", q, re.I):
             return h_remarks(c, user)
+        # staff answers from the record also say where the record disagrees with the rules
         if re.search(r"authority|who (can|may|should|must|will) approve|approver|who approves", q, re.I):
-            return h_approver(c, user)
+            return with_notes(h_approver(c, user), c, user)
         if re.search(r"how much|payable|\bpay\b|\bpaid\b|\bowe\b|amount|calculate|work out|settle for", q, re.I):
-            return h_payable(c, user, q)
+            return with_notes(h_payable(c, user, q), c, user)
         if re.search(r"on time|\blate\b|intimat|reported in time|deadline", q, re.I):
-            return h_intimation(c, user)
+            return with_notes(h_intimation(c, user), c, user)
         if re.search(r"status|where is|progress|what.*happen", q, re.I):
-            return h_status(c, user)
+            return with_notes(h_status(c, user), c, user)
         return claim_file_question(q, c, user)
 
     if policy_no:
@@ -561,7 +724,7 @@ def route(req):
                  f"governed by wording {w['version']} ({w['file']}) for its whole policy year. Add-ons: {p['addons'] or 'none'}. "
                  f"Answer from {w['file']}.")
         chunks = [c for c in CHUNKS if c["file"] == w["file"]]
-        chunks = INDEX.search(q, user.role, k=6, extra_terms=w["file"]) + \
+        chunks = INDEX.search(q, user.role, k=6, extra_terms=w["file"], wording_file=w["file"]) + \
             [c for c in chunks if c["locator"] in ("clause A2", "clause F1")]
         out = llm_answer(q, chunks, user, facts)
         out["sources"].append("database: policies")
