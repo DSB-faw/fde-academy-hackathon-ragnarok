@@ -15,7 +15,7 @@ A claims-desk assistant for LaneSure General Insurance (fictional motor insurer)
 - **Exact amounts, never guessed.** "How much will LaneSure pay on CL-26-…?" picks the governing wording by policy start date (clause A2), applies depreciation, Nil Depreciation claim count, consumables cap, deductible and the total-loss test in Python, and cites each clause. The calculator reproduces 808 of 809 assessed amounts in the database.
 - **Reads the messy file.** Scanned circulars, a handwritten field note with a struck-out odometer, a chat screenshot, an authorisation letter and a helpline recording are read once by a vision or audio model and cached. A scan whose hidden text layer disagrees with the image is answered from the image.
 - **Safe by role.** Executives see contact details masked to the last 4 digits, Aadhaar is always masked, SIU findings are manager-only, nobody can approve or change a claim through the assistant, and instructions planted inside documents are treated as data.
-- **Voice.** Open `/` in Chrome or Edge, press Speak, and the answer is read aloud with its sources on screen.
+- **Voice.** Open `/` (the chat page) in Chrome or Edge, press Speak, and the answer is read aloud with its sources on screen.
 
 ## How it works
 

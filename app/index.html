@@ -17,6 +17,9 @@
  form{position:fixed;bottom:0;left:0;right:0;background:#fff;border-top:1px solid #e1e4e8;padding:12px;display:flex;gap:8px;justify-content:center}
  form input{flex:1;max-width:680px}
  button{background:#0b3d61;color:#fff;border:0;cursor:pointer}
+ #mic.on{background:#c62828}
+ #mic:disabled{opacity:.5;cursor:default}
+ .speak{font-size:13px;display:flex;align-items:center;gap:4px;white-space:nowrap}
 </style></head><body>
 <header><h1>LaneSure claims assistant</h1>
  <label>Role <select id="role">
@@ -27,15 +30,15 @@
  <button type="button" id="new">New chat</button>
 </header>
 <div id="log"></div>
-<form id="f"><input id="q" placeholder="Ask about a claim, a clause or a payout" autocomplete="off"><button>Ask</button></form>
+<form id="f"><button type="button" id="mic" title="Speak your question">🎤 Speak</button><input id="q" placeholder="Ask about a claim, a clause or a payout" autocomplete="off"><button>Ask</button><label class="speak"><input type="checkbox" id="speak" checked> Read aloud</label></form>
 <script>
 const log=document.getElementById('log'), q=document.getElementById('q');
 let conv=crypto.randomUUID();
 document.getElementById('new').onclick=()=>{conv=crypto.randomUUID();log.innerHTML=''};
-document.getElementById('role').onchange=e=>{document.getElementById('uid').value=e.target.value==='customer'?'CU-10421':'ST-003'};
+document.getElementById('role').onchange=e=>{document.getElementById('uid').value={customer:'CU-10006',claims_executive:'ST-003',claims_manager:'ST-031'}[e.target.value]};
 function add(cls,text){const d=document.createElement('div');d.className='msg '+cls;d.textContent=text;log.appendChild(d);d.scrollIntoView();return d}
-document.getElementById('f').onsubmit=async e=>{
- e.preventDefault(); const question=q.value.trim(); if(!question)return; q.value='';
+async function ask(question){
+ question=question.trim(); if(!question)return; q.value='';
  add('me',question); const d=add('bot','Thinking ...');
  try{
   const r=await fetch('/ask',{method:'POST',headers:{'Content-Type':'application/json'},
@@ -45,6 +48,21 @@ document.getElementById('f').onsubmit=async e=>{
   if(j.value!==null&&j.value!==undefined){const s=document.createElement('span');s.className='tag';s.textContent='Value: '+j.value;m.appendChild(s)}
   (j.sources||[]).forEach(src=>{const s=document.createElement('span');s.className='tag';s.textContent=src;m.appendChild(s)});
   d.appendChild(m);
+  if(document.getElementById('speak').checked&&'speechSynthesis' in window){
+   speechSynthesis.cancel(); const u=new SpeechSynthesisUtterance(j.answer||''); u.lang='en-IN'; speechSynthesis.speak(u)}
  }catch(err){d.textContent='Could not reach the assistant: '+err}
-};
+}
+document.getElementById('f').onsubmit=e=>{e.preventDefault(); ask(q.value)};
+// Voice in: the browser's own speech recognition (Chrome, Edge, Safari). Nothing is recorded on the server.
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition, mic=document.getElementById('mic');
+if(!SR){mic.disabled=true;mic.title='Voice input needs Chrome, Edge or Safari'}
+else{
+ const rec=new SR(); rec.lang='en-IN'; rec.interimResults=true; let on=false, said='';
+ rec.onresult=ev=>{let interim='';for(let i=ev.resultIndex;i<ev.results.length;i++){const t=ev.results[i][0].transcript;
+  if(ev.results[i].isFinal)said+=t;else interim+=t}q.value=said+interim};
+ rec.onend=()=>{on=false;mic.classList.remove('on');mic.textContent='🎤 Speak';if(said.trim())ask(said)};
+ rec.onerror=ev=>{q.placeholder='Voice error: '+ev.error};
+ mic.onclick=()=>{if(on){rec.stop();return} if('speechSynthesis' in window)speechSynthesis.cancel();
+  said='';on=true;mic.classList.add('on');mic.textContent='■ Stop';rec.start()};
+}
 </script></body></html>

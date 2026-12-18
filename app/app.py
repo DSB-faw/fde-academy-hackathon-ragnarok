@@ -590,13 +590,14 @@ def ask(req: Ask):
 
 @app.get("/", response_class=HTMLResponse)
 def home():
-    return FileResponse(os.path.join(HERE, "static", "index.html"))
-
-
-@app.get("/chat", response_class=HTMLResponse)
-def chat_page():
-    """The partner's simple chat page, served against the same /ask."""
+    """The chat page (partner's UI) with voice in and out."""
     return FileResponse(os.path.join(HERE, "index.html"))
+
+
+@app.get("/voice", response_class=HTMLResponse)
+def voice_page():
+    """The earlier standalone voice page, kept as a fallback."""
+    return FileResponse(os.path.join(HERE, "static", "index.html"))
 
 
 @app.get("/health")
