@@ -1,10 +1,12 @@
 
+
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>LaneSure claims desk</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Sora:wght@600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/static/style.css">
+<script src="/static/cite.js"></script>
 <style>
  #f{display:flex;gap:8px;align-items:center}
  #mic.on,#stop{background:#c62828;color:#fff;border-color:#c62828}
@@ -14,7 +16,7 @@
 </style></head><body>
 <header class="bar"><div class="bar-in">
  <a class="brand" href="/"><span class="mark">LS</span><div><b>LaneSure</b><span>Claims desk</span></div></a>
- <nav class="nav"><a href="/" aria-current="page">Ask</a><a href="/voice">Voice</a><a href="/dashboard" id="dashLink" hidden>Dashboard</a></nav>
+ <nav class="nav"><a href="/" aria-current="page">Ask</a><a href="/voice">Voice</a><a href="/claim/new" id="fileLink" hidden>File a claim</a><a href="/dashboard" id="dashLink" hidden>Dashboard</a></nav>
  <div class="me" id="me"></div>
  <button class="ghost" id="new">New chat</button>
  <button class="ghost" id="out">Sign out</button>
@@ -38,7 +40,7 @@ const ROLE={claims_executive:'Claims executive',claims_manager:'Claims manager',
 fetch('/api/me').then(r=>r.ok?r.json():Promise.reject()).then(p=>{me=p;
  const box=document.getElementById('me'); box.innerHTML='';
  const b=document.createElement('b');b.textContent=p.name;const r=document.createElement('span');r.className='role';r.textContent=ROLE[p.role];
- box.append(b,r); document.getElementById('dashLink').hidden=p.role==='customer';
+ box.append(b,r); document.getElementById('dashLink').hidden=p.role==='customer'; document.getElementById('fileLink').hidden=p.role!=='customer';
  if(p.role==='customer'){document.querySelectorAll('.starters button')[2].dataset.q='What is the status of my latest claim?';
   document.querySelectorAll('.starters button')[2].firstChild.textContent='Where is my latest claim?';}
 }).catch(()=>location.href='/login');
@@ -63,20 +65,23 @@ async function ask(){
   const j=await r.json(); a.innerHTML='';
   if(j.refused){a.classList.add('declined');a.appendChild(el('div','status','Declined'))}
   const txt=el('div','txt');
-  (j.answer||'No answer came back.').split(/\n\s*\n/).forEach(p=>txt.appendChild(el('p','',p.trim())));
+  const cut=window.splitCitations?splitCitations(j.answer||'',j.sources):{text:j.answer||'',extra:[]};  // references go under Sources
+  (cut.text||'No answer came back.').split(/\n\s*\n/).forEach(p=>txt.appendChild(el('p','',p.trim())));
   a.appendChild(txt);
   if(j.value!==null&&j.value!==undefined&&j.value!==''){const v=el('div','value');v.appendChild(el('span','','Answer'));v.appendChild(el('b','',String(j.value)));a.appendChild(v)}
   if(j.answered_by==='passage')a.appendChild(el('div','mode','Showing the closest passage, because no AI model answered. Check the key in app/.env.'));
-  const ev=(j.evidence&&j.evidence.length)?j.evidence:(j.sources||[]).map(s=>({source:s,text:''}));
+  const ev=((j.evidence&&j.evidence.length)?j.evidence:(j.sources||[]).map(s=>({source:s,text:''})))
+   .concat(cut.extra.map(s=>({source:s,text:'',ref:true})));
   if(ev.length){
    const d=el('details','sources'); d.appendChild(el('summary','',`Sources (${ev.length})`));
    ev.forEach(x=>{const c=el('details','cite');const s=el('summary');
     const parts=x.source.split(', ');s.appendChild(el('b','',parts[0]));if(parts.length>1)s.appendChild(el('span','',parts.slice(1).join(', ')));
+    if(x.ref)s.appendChild(el('span','','named in the answer'));
     c.appendChild(s); if(x.text)c.appendChild(el('blockquote','',x.text)); d.appendChild(c)});
    a.appendChild(d);
   }
  if(document.getElementById('aloud').checked&&'speechSynthesis' in window){
-   speechSynthesis.cancel(); const u=new SpeechSynthesisUtterance(j.answer||''); u.lang='en-IN'; u.onend=u.onerror=busy; speechSynthesis.speak(u)}
+   speechSynthesis.cancel(); const u=new SpeechSynthesisUtterance(cut.text||''); u.lang='en-IN'; u.onend=u.onerror=busy; speechSynthesis.speak(u)}
  }catch(err){a.innerHTML='';a.appendChild(el('div','txt',err.name==='AbortError'?'Stopped.':'The assistant is not reachable. Check that the server is running, then ask again.'))}
  if(ctrl===mine)ctrl=null; busy();
  send.disabled=false; q.focus(); a.scrollIntoView({block:'end'});

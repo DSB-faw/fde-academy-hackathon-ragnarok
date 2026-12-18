@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -28,6 +29,7 @@
   button.on { background:#c62828; border-color:#c62828; color:#fff; }
   .hint { max-width:820px; margin:6px auto 0; font-size:13px; color:var(--muted); display:flex; gap:12px; align-items:center; }
 </style>
+<script src="/static/cite.js"></script>
 </head>
 <body>
 <header>
@@ -85,18 +87,20 @@ async function ask(question) {
     });
     const j = await r.json();
     if (j.refused) pending.classList.add("refused");
-    let html = esc(j.answer).replace(/\n/g, "<br>");
+    const cut = window.splitCitations ? splitCitations(j.answer || "", j.sources) : { text: j.answer || "", extra: [] };
+    let html = esc(cut.text).replace(/\n/g, "<br>");
     const bits = [];
     if (j.value !== null && j.value !== undefined && j.value !== "") bits.push("<b>Answer:</b> " + esc(j.value));
     if (j.refused) bits.push("<b>Declined</b>");
     if (j.ms) bits.push((j.ms / 1000).toFixed(1) + " s");
     if (bits.length) html += `<div class="meta">${bits.join(" · ")}</div>`;
-    if (j.sources && j.sources.length)
-      html += `<ul class="src">${j.sources.map(s => "<li>" + esc(s) + "</li>").join("")}</ul>`;
+    const srcs = (j.sources || []).concat(cut.extra);
+    if (srcs.length)
+      html += `<details class="sources"><summary>Sources (${srcs.length})</summary><ul class="src">${srcs.map(s => "<li>" + esc(s) + "</li>").join("")}</ul></details>`;
     pending.innerHTML = html;
     if ($("speak").checked && "speechSynthesis" in window) {
       speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(j.answer || "");
+      const u = new SpeechSynthesisUtterance(cut.text || "");
       u.lang = "en-IN";
       speechSynthesis.speak(u);
     }

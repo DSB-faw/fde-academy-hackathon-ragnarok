@@ -38,6 +38,7 @@ import claims  # noqa: E402
 import desk  # noqa: E402  the full assistant: rules, payable engine, cited retrieval, role checks
 import graph  # noqa: E402  the same assistant run as a LangGraph StateGraph (tools/graph_parity.py: identical answers)
 import analytics  # noqa: E402  the dashboard's analysis tabs (analytics.sql)
+import newclaims  # noqa: E402  claims customers file in the app (app/new_claims.db)
 
 DATA_DIR = os.environ.get("DATA_DIR", os.path.join(HERE, "..", "data"))
 DEFAULT_CHAIN = ("https://api.groq.com/openai/v1|openai/gpt-oss-20b|GROQ_API_KEY,"
@@ -235,6 +236,60 @@ def ask(req: Ask, request: Request | None = None):
     engine = desk if os.environ.get("ASK_ENGINE", "graph") == "desk" else graph  # ASK_ENGINE=desk: the plain engine
     return engine.ask(desk.Ask(question=req.question, user=desk.User(id=req.user.id, role=req.user.role),
                              conversation_id=req.conversation_id))
+
+
+# --- Filing a new claim: customers only, on their own policy. The claims database stays read-only;
+# new claims go to app/new_claims.db (see newclaims.py). The chat can file one too (graph.file_claim).
+
+def _customer(request: Request):
+    person = current_user(request)
+    if not person:
+        raise HTTPException(status_code=401, detail="Not signed in.")
+    if person["role"] != "customer":
+        raise HTTPException(status_code=403, detail="Only a policyholder can file a claim, from their own sign-in.")
+    return person
+
+
+@app.get("/claim/new", include_in_schema=False)
+def claim_form_page(request: Request):
+    person = current_user(request)
+    if not person:
+        return RedirectResponse("/login")
+    if person["role"] != "customer":
+        return RedirectResponse("/dashboard")
+    return FileResponse(os.path.join(HERE, "claim_form.html"), headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/claims/options")
+def claim_options(request: Request):
+    return newclaims.options(_customer(request)["id"])
+
+
+@app.post("/api/claims")
+def file_claim(body: dict, request: Request):
+    person = _customer(request)
+    res = newclaims.file(person["id"], body, channel="form")
+    if res.get("errors"):
+        return JSONResponse({"errors": res["errors"]}, status_code=422)
+    return res["claim"]
+
+
+@app.get("/api/claims/mine")
+def my_new_claims(request: Request):
+    return newclaims.mine(_customer(request)["id"])
+
+
+@app.get("/api/claims/new")
+def new_claims_for_staff(request: Request):
+    person = current_user(request)
+    if not person:
+        raise HTTPException(status_code=401, detail="Not signed in.")
+    if person["role"] not in db.STAFF_ROLES:
+        raise HTTPException(status_code=403, detail="Claims staff only.")
+    rows = newclaims.all_new()
+    for r in rows:   # the description is the customer's own words: mask phone, email and Aadhaar by role
+        r["description"] = desk.redact(r["description"], person["role"])
+    return rows
 
 
 @app.post("/ask")
