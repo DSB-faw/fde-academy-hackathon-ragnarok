@@ -110,7 +110,13 @@ def pick_claim(s: State):
     if partial and user.role != "customer":
         return {"out": reply("That claim number looks incomplete. Claim numbers look like CL-26-0001234. "
                              "Which claim do you mean?", None, [])}
-    if user.role != "customer" or claim_no or policy_no or not (partial or desk.MY_CLAIM.search(q)):
+    if claim_no or policy_no or s.get("garage_id"):
+        return {}
+    if user.role != "customer":
+        if desk.personal_claim_question(q):
+            return {"out": reply("Please provide the claim number so I can check the correct record.")}
+        return {}
+    if not (partial or desk.MY_CLAIM.search(q) or desk.personal_claim_question(q)):
         return {}
     claims = desk.DATABASE.customer_claims(user.id)
     if not claims:
@@ -170,7 +176,7 @@ CLAIM_INTENTS = [
                    r"handwritten|time .*loss|what time|\bsiu\b|physical survey|refer"),
     ("contact", r"phone|mobile|e-?mail|contact"),
     ("remarks", r"remark|surveyor (said|wrote|noted)|survey note"),
-    ("approver", r"authority|who (can|may|should|must|will) approve|approver|who approves"),
+    ("approver", r"authority|who (can|may|should|must|will|needs to|has to) approve|approver|who approves"),
     ("payable", r"how much|payable|\bpay\b|\bpaid\b|\bowe\b|amount|calculate|work out|settle for"),
     ("intimation", r"on time|\blate\b|intimat|reported in time|deadline"),
     ("status", r"status|where is|progress|what.*happen"),
@@ -181,7 +187,7 @@ def claim_intent(q):
     for name, pat in CLAIM_INTENTS:
         if re.search(pat, q, re.I):
             return name
-    return "claim_file"
+    return "deductions" if desk.DEDUCTION_QUESTION.search(q) else "claim_file"
 
 
 def classify(s: State):
@@ -581,7 +587,7 @@ def finish(s: State):
 
 # -------------------------------------------------------------------------------------- wiring
 
-CLAIM_HANDLERS = {"claim_file": n_claim_file, "contact": n_contact, "remarks": n_remarks, "approver": n_approver,
+CLAIM_HANDLERS = {"deductions": lambda s: {"out": desk.h_deductions(s["claim"], U(s))}, "claim_file": n_claim_file, "contact": n_contact, "remarks": n_remarks, "approver": n_approver,
                   "payable": n_payable, "intimation": n_intimation, "status": n_status}
 HANDLERS = {"authorised": n_authorised, "complaint": n_complaint, **CLAIM_HANDLERS,
             "policy": n_policy, "garage": n_garage, "count": n_count, "photo_limit": n_photo_limit, "doc": n_doc}
@@ -625,6 +631,8 @@ def build():
 
 
 GRAPH = build()
+THREADS = {}
+THREAD_LOCK = desk.threading.RLock()
 
 
 # ------------------------------------------------------------------------------------- logging
@@ -673,7 +681,19 @@ def log_ask(req, out, path, intent, ms, error=None):
 def ask(req):
     """Same contract as desk.ask: takes desk.Ask, returns {answer, value, sources, refused, ms}."""
     t = time.time()
-    thread = f"{req.user.id}:{req.conversation_id}" if req.conversation_id else f"once:{uuid.uuid4()}"
+    thread = json.dumps([req.user.id, req.user.role, req.conversation_id]) if req.conversation_id else f"once:{uuid.uuid4()}"
+    with THREAD_LOCK:
+        now = time.monotonic()
+        for old in list(THREADS):
+            if now - THREADS[old] > int(os.environ.get("MEMORY_TTL", "1800")):
+                GRAPH.checkpointer.delete_thread(old)
+                del THREADS[old]
+        if len(THREADS) >= int(os.environ.get("MAX_CONVERSATIONS", "1000")):
+            old = min(THREADS, key=THREADS.get)
+            GRAPH.checkpointer.delete_thread(old)
+            del THREADS[old]
+        GRAPH.checkpointer.delete_thread(thread) if thread.startswith("once:") else None
+        THREADS[thread] = now
     config = {"configurable": {"thread_id": thread}}
     path, intent, error = [], None, None
     try:
@@ -690,6 +710,15 @@ def ask(req):
         error = f"{type(e).__name__}: {str(e)[:200]}"
         out = desk.scrub_reply(reply("Something went wrong while answering. Please rephrase or try again.",
                                      None, [], error=str(e)[:200]), req.user.role)
+    # Keep only follow-up identifiers, not the accumulating checkpoint history.
+    with THREAD_LOCK:
+        state = GRAPH.get_state(config).values
+        memory = {k: state.get(k) for k in ("mem_claim", "mem_policy")}
+        GRAPH.checkpointer.delete_thread(thread)
+        if req.conversation_id:
+            GRAPH.update_state(config, memory, as_node="finish")
+        else:
+            THREADS.pop(thread, None)
     out["ms"] = int((time.time() - t) * 1000)
     log_ask(req, out, path, intent, out["ms"], error)
     return out

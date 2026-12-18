@@ -128,6 +128,8 @@ def cached(key_parts, fn, name="answers.json"):
     return val
 
 
+MODEL_SLOTS = threading.BoundedSemaphore(int(os.environ.get("MAX_MODEL_CONCURRENCY", "8")))
+
 def complete(system, user, max_tokens=900, json_mode=True, budget_s=40):
     """Return the model's text for a prompt, from cache when the same prompt was asked before."""
     chain = text_chain()
@@ -147,7 +149,13 @@ def complete(system, user, max_tokens=900, json_mode=True, budget_s=40):
                     break
                 time.sleep(wait)
         raise last
-    return cached(["text", system, user], run)
+    # at most MAX_MODEL_CONCURRENCY model calls at once; a caller waits up to 30 s for a free slot
+    if not MODEL_SLOTS.acquire(timeout=30):
+        raise RuntimeError("Model capacity exceeded")
+    try:
+        return cached(["text", system, user], run)
+    finally:
+        MODEL_SLOTS.release()
 
 
 BUSY = re.compile(r"\b(429|500|502|503|529)\b|InternalServerError|RateLimit|overload|busy|unavailable|high demand|"

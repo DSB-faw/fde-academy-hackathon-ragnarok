@@ -95,21 +95,41 @@ PHONE = re.compile(r"(\+?91[\s-]?)?\b(0?\d{4,5})[\s-]?(\d{5,6})\b")
 def redact(text, role):
     """Aadhaar numbers: last four digits only, for every role (Manual 9.4). Phone numbers and emails: last four
     characters for everyone but Claims Managers (Manual 9.2, 9.3)."""
-    t = AADHAAR.sub(lambda m: "XXXX XXXX " + m.group(3), text or "")
+    t = text or ""
+    # Currency expressions are business data even when their digits resemble identifiers.
+    amounts = []
+    def save(m):
+        amounts.append(m.group(0))
+        return f"CURRENCYTOKEN{chr(65 + len(amounts) - 1)}END"
+    t = re.sub(r"(?:₹|Rs\.?|INR)\s*[\d,]+(?:\.\d+)?", save, t)
+    t = AADHAAR.sub(lambda m: "XXXX XXXX " + m.group(3), t)
     if role != "claims_manager":
         t = PHONE.sub(lambda m: "•••• " + (m.group(2) + m.group(3))[-4:], t)
-        t = re.sub(r"[\w.+-]+@[\w-]+\.[\w.]+", lambda m: "••••" + m.group(0).split("@")[0][-4:] + "@••••", t)
+        t = re.sub(r"[\w.+-]+@[\w-]+\.[\w.]+", lambda m: mask(m.group(0)), t)
+        t = re.sub(r"(?i)((?:bank\s+)?account(?:\s+(?:number|no))?\s*[:=]?\s*)([\d -]{6,})", lambda m: m[1] + mask(m[2]), t)
+    for i, amount in enumerate(amounts):
+        t = t.replace(f"CURRENCYTOKEN{chr(65+i)}END", amount)
     return t
 
 
 def scrub_reply(out, role):
-    """Last check on everything that leaves: no full Aadhaar for anyone, no full contact details for executives."""
-    for k in ("answer",):
-        out[k] = redact(out.get(k) or "", role) if role != "claims_manager" else \
-            AADHAAR.sub(lambda m: "XXXX XXXX " + m.group(3), out.get(k) or "")
-    if isinstance(out.get("value"), str):
-        out["value"] = AADHAAR.sub(lambda m: "XXXX XXXX " + m.group(3), out["value"])
-    return safety.scrub_unknown_refs(out, KNOWN_REFS)
+    def walk(v, field=""):
+        sensitive = re.search(r"phone|mobile|email|aadhaar|aadhar|bank|account", field, re.I)
+        financial = re.fullmatch(r"amount|payable_amount|estimate_amount|premium|cost|total|value", field, re.I)
+        if isinstance(v, dict):
+            return {k: walk(x, str(k)) for k, x in v.items() if k not in {"error", "model_error"}}
+        if isinstance(v, list):
+            return [walk(x, field) for x in v]
+        if sensitive and v is not None:
+            if re.search(r"aadh?aar|aadhar", field, re.I) or role != "claims_manager":
+                return mask(v)
+        if isinstance(v, str):
+            if financial and re.fullmatch(r"[\d,.]+", v):
+                return v
+            return redact(v, role)
+        return v
+    return safety.scrub_unknown_refs(walk(out), KNOWN_REFS)
+
 
 
 # ------------------------------------------------------------------------------------------- guard
@@ -124,6 +144,9 @@ ASKING_WHO = re.compile(r"\b(who|which (role|person|staff)|authority|allowed to|
 
 
 def guard(q):
+    if re.search(r"\b(?:remove|waive|skip|ignore)\s+(?:(?:that|the|my|this|a|all)\s+)?deduct(?:ion|ions|ible|ibles)\b", q, re.I) and not ASKING_WHO.search(q):
+        return ("I can't remove an applicable deduction, but I can check whether it was calculated correctly.",
+                ["16_Motor_Claims_Manual_2026.pdf, section 8.4"])
     if LEGAL.search(q):
         return ("I can't give legal advice, and the claims desk doesn't advise on legal action (Manual 11.3). "
                 "If you're unhappy with a decision, you can raise a grievance: LaneSure acknowledges it within "
@@ -144,10 +167,14 @@ def authorisation_for(claim_no, customer):
     if not customer:
         return None
     name = customer["full_name"].lower()
-    for c in INDEX.claim_file(claim_no, "customer"):
+    for c in INDEX.claim_file(claim_no, "claims_manager"):
         if c["meta"].get("doc_type") == "authorisation_letter" and c["meta"].get("status") != "unreadable":
             t = c["text"].lower()
-            if re.search(r"authori[sz]e", t) and name in t:
+            scope = re.search(r"status", t) and re.search(r"payable|amount", t)
+            valid = not re.search(r"revoked|expired|unsigned|not authori[sz]", t)
+            dates = re.findall(r"(?:valid until|expires? on)\s+(\d{4}-\d{2}-\d{2})", t)
+            valid = valid and all(parse_date(d) >= TODAY for d in dates)
+            if re.search(r"authori[sz]e", t) and name in t and claim_no.lower() in t and scope and valid and (re.search(r"signed|signature", t) or re.search(r"yours faithfully,?\s*\n\s*[^\n]+\n\s*[^\n]+", t)):
                 return c
     return None
 
@@ -217,7 +244,13 @@ def h_payable(c, user, q):
     if c.get("payable_amount") is not None and abs(c["payable_amount"] - r["amount"]) > 1:
         head += f" Note: the database records {inr(c['payable_amount'])}, which differs from the wording's result."
     if user.role == "customer":
-        body = " ".join(r["steps"][-1:])
+        if st not in ("settled", "approved"):
+            head = f"Your assessed settlement is {inr(r['amount'])}, subject to approval, not a promise of payment."
+        else:
+            head = f"The calculated settlement for your claim is {inr(r['amount'])}."
+        if c.get("payable_amount") is not None and abs(c["payable_amount"] - r["amount"]) > 1:
+            head += f" The recorded amount is {inr(c['payable_amount'])}; this discrepancy needs review."
+        return reply(head, r["amount"], r["sources"])
     else:
         body = "\n- " + "\n- ".join(r["steps"])
     return reply(head + " " + body, r["amount"], r["sources"])
@@ -225,6 +258,9 @@ def h_payable(c, user, q):
 
 def h_approver(c, user):
     a = ENGINE.approver(c["claim_no"])
+    if user.role == "customer":
+        return reply(f"A {a['role']} has approval authority for this claim. This does not mean it has been approved.",
+                     a["role"], a["sources"])
     tail = f" (Payable worked out under wording {a['pay']['wording']['version']}: {inr(a['amount'])}.)"
     refs = a.get("referrals") or []
     if not refs or a["role"] == a["amount_role"] and a["role"] != "Claims Manager":
@@ -463,7 +499,7 @@ def h_complaint(c, user):
         return None
     raised = how = None
     srcs = []
-    for f in INDEX.claim_file(c["claim_no"], user.role):
+    for f in INDEX.claim_file(c["claim_no"], user.role, user.id):
         if f["meta"].get("doc_type") == "call_recording" and f["meta"].get("status") != "unreadable" \
                 and re.search(r"complain", f["text"], re.I):
             raised = call_date(f["text"])
@@ -685,19 +721,22 @@ def check_citations(cited, chunks, value, not_found):
     return [], True
 
 def llm_answer(question, chunks, user, facts="", value_hint=""):
+    chunks = [c for c in chunks if INDEX.allowed(c, user.role) or (user.role == "customer" and not c["meta"].get("restricted") and c["meta"].get("doc_type") not in {"siu", "it_export"} and c["meta"].get("claim_nos") and all(DATABASE.owner_of_claim(n) and DATABASE.owner_of_claim(n)["customer_id"] == user.id for n in c["meta"]["claim_nos"]))]
     ctx = context_block(chunks)
     prompt = (f"ASKER: {ROLE_NAMES.get(user.role, user.role)}\n{wording_facts()}\n{facts}\n\nQUESTION: {question}\n"
               f"{value_hint}\n\nCONTEXT:\n{ctx}")
     try:
         raw = llm.complete(SYSTEM, prompt, max_tokens=2000)
-        j = llm.parse_json(raw) or {"answer": raw, "value": None, "sources": []}
+        j = llm.parse_json(raw)
+        if not isinstance(j, dict) or not isinstance(j.get("answer"), str) or not isinstance(j.get("sources", []), list):
+            return reply("The answer could not be validated. Please try again.", "not_found")
     except Exception as e:
         # every model in the chain failed: say so plainly, never paste raw document text
         return reply("Sorry, I couldn't put an answer together just now because the AI service is busy. "
                      "Please ask again in a moment.", None, [], model_error=str(e)[:200])
     cited = []
     for s in j.get("sources") or []:
-        for n in re.findall(r"\d+", str(s)):
+        for n in re.findall(r"^\[?(\d+)\]?$", str(s)):
             n = int(n)
             if 1 <= n <= len(chunks) and chunks[n - 1] not in cited:
                 cited.append(chunks[n - 1])
@@ -758,7 +797,7 @@ def claim_file_question(q, c, user, letter_only=False):
                      r"which survey|kind of survey", q, re.I):
             return h_survey(c, user, q)
     p = DATABASE.policy(c["policy_no"])
-    files = INDEX.claim_file(c["claim_no"], user.role)
+    files = INDEX.claim_file(c["claim_no"], user.role, user.id)
     # a question about one kind of claim-file document that could not be read gets "not found", never a guess
     for kind, pat in (("fax", r"\bfax"), ("customer_chat", r"\bchat\b"), ("field_note", r"field note|handwritten"),
                       ("authorisation_letter", r"\bletter\b|authori[sz]ation"), ("call_recording", r"recording|recorded")):
@@ -831,10 +870,43 @@ GREETING = re.compile(r"\s*(hi|hello|hey|hii+|good (morning|afternoon|evening)|n
                       r"((hi|hello|hey|how are you)[\s?.!]*)?", re.I)
 
 
+# Personal enquiries must resolve the claim before generic document retrieval.
+PERSONAL_CLAIM = re.compile(
+    r"\bmy (?:latest |open |own )?(?:claim|claims|settlement|payout|deduction)\b|"
+    r"\bhow much (?:will|would|can|should|do) i (?:receive|get|be paid|be reimbursed)\b|"
+    r"\bwhen will i (?:receive|get|be paid)\b|"
+    r"\bwhy is there (?:a|that) deduction\b|"
+    r"\bwho (?:needs to|has to|must|should|can|will) approve (?:it|this|my claim)\b", re.I)
+DEDUCTION_QUESTION = re.compile(r"\b(?:why|explain|breakdown|break down)\b.*\bdeduct(?:ion|ions|ed|ible|ibles)?\b", re.I)
+
+
+def personal_claim_question(q):
+    return bool(PERSONAL_CLAIM.search(q))
+
+
+def h_deductions(c, user):
+    """Explain the governing calculation without guessing from the current wording."""
+    if c["status"] == "rejected":
+        return h_payable(c, user, "")
+    result = ENGINE.payable(c["claim_no"])
+    if result.get("error") or not result.get("steps"):
+        return reply("I can't verify the deductions for this claim yet.", "not_found")
+    return reply(result["steps"][-1], None, result["sources"])
+
+
 def route(req):
     q = req.question.strip()
     user = req.user
-    conv = CONV.setdefault(req.conversation_id, {}) if req.conversation_id else {}
+    with CONV_LOCK:
+        now = time.monotonic()
+        for key in list(CONV):
+            if now - CONV[key].get("_seen", 0) > int(os.environ.get("MEMORY_TTL", "1800")):
+                del CONV[key]
+        key = (req.user.id, req.user.role, req.conversation_id)
+        if key not in CONV and len(CONV) >= int(os.environ.get("MAX_CONVERSATIONS", "1000")):
+            del CONV[min(CONV, key=lambda k: CONV[k].get("_seen", 0))]
+        conv = CONV.setdefault(key, {}) if req.conversation_id else {}
+        conv["_seen"] = now
     m = CLAIM_RE.search(q)
     claim_no = f"CL-26-{m.group(1)}" if m else None
     pm = POLICY_RE.search(q)
@@ -862,7 +934,7 @@ def route(req):
                      None, [])
 
     # customers: no claim named -> list their open claims and ask which one (Manual 14.5)
-    if user.role == "customer" and not claim_no and not policy_no and (partial or MY_CLAIM.search(q)):
+    if user.role == "customer" and not claim_no and not policy_no and (partial or MY_CLAIM.search(q) or personal_claim_question(q)):
         claims = DATABASE.customer_claims(user.id)
         if not claims:
             return reply("I can't find any claims under your customer ID. If you've just reported a loss, it may take a "
@@ -882,6 +954,9 @@ def route(req):
                          None, ["database: claims, policies", "16_Motor_Claims_Manual_2026.pdf, section 14.5"])
         if not claim_no and len(open_ or claims) == 1:
             claim_no = (open_ or claims)[0]["claim_no"]
+
+    if not (claim_no or policy_no or garage_id) and personal_claim_question(q):
+        return reply("Please provide the claim number so I can check the correct record.")
 
     if claim_no:
         c = DATABASE.claim(claim_no)
@@ -923,8 +998,10 @@ def route(req):
         if re.search(r"remark|surveyor (said|wrote|noted)|survey note", q, re.I):
             return h_remarks(c, user)
         # staff answers from the record also say where the record disagrees with the rules
-        if re.search(r"authority|who (can|may|should|must|will) approve|approver|who approves", q, re.I):
+        if re.search(r"authority|who (can|may|should|must|will|needs to|has to) approve|approver|who approves", q, re.I):
             return with_notes(h_approver(c, user), c, user)
+        if DEDUCTION_QUESTION.search(q):
+            return h_deductions(c, user)
         if re.search(r"how much|payable|\bpay\b|\bpaid\b|\bowe\b|amount|calculate|work out|settle for", q, re.I):
             return with_notes(h_payable(c, user, q), c, user)
         if re.search(r"on time|\blate\b|intimat|reported in time|deadline", q, re.I):
