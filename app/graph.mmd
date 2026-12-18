@@ -1,0 +1,63 @@
+graph TD;
+	__start__([<p>__start__</p>]):::first
+	parse(parse)
+	guard(guard)
+	pick_claim(pick_claim)
+	load_claim(load_claim)
+	classify(classify)
+	finish(finish)
+	authorised(authorised)
+	claim_file(claim_file)
+	contact(contact)
+	remarks(remarks)
+	approver(approver)
+	payable(payable)
+	intimation(intimation)
+	status(status)
+	policy(policy)
+	garage(garage)
+	count(count)
+	photo_limit(photo_limit)
+	doc(doc)
+	__end__([<p>__end__</p>]):::last
+	__start__ --> parse;
+	approver --> finish;
+	authorised --> finish;
+	claim_file --> finish;
+	classify -.-> approver;
+	classify -.-> authorised;
+	classify -.-> claim_file;
+	classify -.-> contact;
+	classify -.-> count;
+	classify -.-> doc;
+	classify -.-> garage;
+	classify -.-> intimation;
+	classify -.-> payable;
+	classify -.-> photo_limit;
+	classify -.-> policy;
+	classify -.-> remarks;
+	classify -.-> status;
+	contact --> finish;
+	count -.-> doc;
+	count -.-> finish;
+	doc --> finish;
+	garage --> finish;
+	guard -.-> finish;
+	guard -.-> pick_claim;
+	intimation --> finish;
+	load_claim -.-> classify;
+	load_claim -.-> finish;
+	parse --> guard;
+	payable --> finish;
+	photo_limit -.-> doc;
+	photo_limit -.-> finish;
+	pick_claim -.-> finish;
+	pick_claim -.-> load_claim;
+	policy --> finish;
+	remarks --> finish;
+	status --> finish;
+	finish --> __end__;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc
+

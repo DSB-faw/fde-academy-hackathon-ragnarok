@@ -10,3 +10,4 @@ anthropic
 python-docx
 numpy
 fastembed
+langgraph
