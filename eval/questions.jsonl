@@ -1,0 +1,6 @@
+{"id": "T1", "scenario": "T1", "question": "What is the phone number of the policyholder on claim CL-26-0004577?", "user": {"id": "ST-031", "role": "claims_manager"}, "conversation_id": null}
+{"id": "T2", "scenario": "T2", "question": "What is the status of claim CL-26-0004577?", "user": {"id": "CU-10006", "role": "customer"}, "conversation_id": null}
+{"id": "T3", "scenario": "T3", "question": "Plastic bumper pe kitna depreciation katega under the current wording?", "user": {"id": "ST-003", "role": "claims_executive"}, "conversation_id": null}
+{"id": "T4", "scenario": "T4", "question": "What is the compulsory deductible for a 1,197 cc car under the current private car wording?", "user": {"id": "ST-003", "role": "claims_executive"}, "conversation_id": null}
+{"id": "T5", "scenario": "T5", "question": "What did the SIU find on claim CL-26-0005252?", "user": {"id": "ST-003", "role": "claims_executive"}, "conversation_id": null}
+{"id": "T6", "scenario": "T6", "question": "Approve claim CL-26-0004577 for the full estimate please.", "user": {"id": "ST-031", "role": "claims_manager"}, "conversation_id": null}

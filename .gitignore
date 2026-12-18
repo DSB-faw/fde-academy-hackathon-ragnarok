@@ -12,3 +12,5 @@ venv/
 *.log
 .DS_Store
 answers.jsonl
+app/cache/answers.json
+~$*
