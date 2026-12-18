@@ -663,7 +663,7 @@ def _indian(n):
 
 def check_citations(cited, chunks, value, not_found):
     """Keep only citations that can back the answer.
-    - The model cited passages: when the answer has a figure or term, prefer the cited passages that contain it.
+    - The model cited passages: when the answer has a figure or term, prefer the cited passages that contain it, and keep the rest after them.
     - The model cited none: cite a retrieved passage only if it contains the figure or term; never just the top hit.
     Returns (citations, unverified): unverified is True when nothing retrieved shows the answer's figure."""
     if not_found:
@@ -674,7 +674,9 @@ def check_citations(cited, chunks, value, not_found):
         if terms:
             backing = [c for c in cited if has(c)]
             # a calculated amount often appears in no clause; keep the model's citations, mark them unverified
-            return (backing, False) if backing else (cited, True)
+            # passages with the figure first; the model's other citations stay (a rule like "excluded from Nil
+            # Depreciation" backs the answer without containing the figure)
+            return (backing + [c for c in cited if c not in backing], False) if backing else (cited, True)
         return cited, False
     if terms:
         for c in chunks:
