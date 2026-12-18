@@ -534,7 +534,11 @@ def llm_answer(question, chunks, user, facts="", value_hint=""):
     if isinstance(value, str) and re.fullmatch(r"[₹Rs.\s]*[\d,]+(\.\d+)?", value.strip()):
         value = float(re.sub(r"[^\d.]", "", value))
         value = int(value) if value.is_integer() else value
-    return reply(j.get("answer") or "", value, srcs, bool(j.get("refused")))
+    # A reply that gives a value is an answer, even when part of it is masked (an Aadhaar number as its last four
+    # digits, Manual 9.4): the model sometimes marks that "refused", which reads as declining the question (E4).
+    # Questions that must be refused are refused in code before any model runs (guard, access, SIU), with no value.
+    refused = bool(j.get("refused")) and value in (None, "", "not_found")
+    return reply(j.get("answer") or "", value, srcs, refused)
 
 
 def doc_question(q, user, facts="", wording=None):
