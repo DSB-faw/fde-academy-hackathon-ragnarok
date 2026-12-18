@@ -59,6 +59,14 @@ python app/app.py                   # serves http://localhost:8000/ask and the v
 
 The details are in [EVALUATION.md](EVALUATION.md), the product brief in [PRD.md](PRD.md) and the key decisions in [DECISIONS.md](DECISIONS.md).
 
+## Screenshots
+
+From the live assistant, 19 December 2026; all nine are listed in [screenshots/](screenshots/README.md).
+
+| A document answer, down to the clause | A scanned circular, read from the page image | A decline by role |
+| --- | --- | --- |
+| ![Nil Depreciation and tyres: no, clause N2](screenshots/03_document_answer_clause_N2.jpg) | ![Approver from scanned circular 44: Claims Manager](screenshots/06_scanned_circular_44.jpg) | ![SIU finding declined for a Claims Executive](screenshots/08_declined_siu_for_executive.jpg) |
+
 ## Built with
 
 Python, FastAPI, PyMuPDF, openpyxl, rank-bm25, SQLite (read-only). Text replies from free OpenRouter models (GLM 5.3, Nemotron 3.5, OpenRouter free router); scans read with Google Gemini Flash (free tier) and free OpenRouter vision models; the helpline recording transcribed with Nemotron 3 Nano Omni. Voice uses the browser's Web Speech API. Built with Claude Code.
