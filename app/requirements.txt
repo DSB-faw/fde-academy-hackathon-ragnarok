@@ -1,5 +1,9 @@
 fastapi
 uvicorn
 pypdf
+pymupdf
+openpyxl
+cryptography
 rank-bm25
 openai
+anthropic

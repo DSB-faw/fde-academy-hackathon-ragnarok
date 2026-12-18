@@ -1,0 +1,145 @@
+"""Hybrid keyword retrieval over clause-level chunks, with metadata filters applied before ranking.
+
+1. Filter: drop chunks the asker may not see (SIU for non-managers) and, for rule questions, chunks whose
+   status says they carry no rule today (draft, archive, withdrawn, lapsed, superseded, another insurer's).
+2. Rank: BM25 on the chunk text plus its file title and locator, after expanding the question with the
+   desk's synonyms (RC book -> registration certificate, flatbed -> towing, Nil Dep -> Nil Depreciation ...).
+3. Boost: the governing documents (wording, add-on wording, manual, SOP, circulars in force) over
+   summaries (FAQ, brochure, bulletins), as Manual section 2 ranks them.
+4. Follow references: a chunk that points elsewhere ("see Annexure C", "section 7.3", "SOP section 4",
+   a footnote dagger) pulls the chunk it names into the results, so an endorsement or a later circular is seen.
+"""
+import math
+import re
+
+from rank_bm25 import BM25Okapi
+
+SYNONYMS = {
+    r"\brc\b|rc book|registration book": "registration certificate digilocker certified copy",
+    r"flatbed|hauled|tow(ed|ing)?\b|could not be driven|breakdown van": "towing tow truck flatbed metro city limit",
+    r"nil dep|zero dep|\bzd\b": "nil depreciation add-on",
+    r"\breport\b|\binform\b|\btell\b.*\bloss": "intimate intimation",
+    r"katega|kitna|kaatega|kat jayega": "depreciation rate deducted",
+    r"tyre|tire": "tyres tubes batteries",
+    r"no claim bonus|\bncb\b|slab": "no claim bonus ncb g2",
+    r"photo(graph)?s?\b|without a physical survey": "photo assessment photographs physical survey estimate limit circular",
+    r"cashless": "network garage cashless suspended bulletin",
+    r"how often|update a customer|keep .* informed": "update the customer every hours open claim turnaround",
+    r"electric|\bev\b": "electric vehicle battery",
+    r"hospital": "hospitalisation",
+    r"complain|grievance": "grievance complaint resolve days",
+    r"spoiler": "fibreglass spoiler",
+    r"depreciat": "depreciation schedule a parts replaced rate",
+    r"plastic|bumper": "rubber nylon plastic parts",
+    r"engine protect|water damage to the engine|hydrostatic": "engine protect EP water entering engine",
+    r"consumable": "consumables add-on c4a",
+}
+
+AUTHORITY = {"wording": 3.0, "addon_wording": 3.0, "manual": 2.0, "sop": 2.0, "circular": 2.0,
+             "rate_tables": 1.6, "rate_addendum": 1.8, "surveyor_guidelines": 1.8, "grievance_policy": 2.0,
+             "labour_rate_card": 1.6, "garage_register": 1.0, "bulletin": 1.0, "regional_memo": 1.2,
+             "faq": 0.5, "brochure": 0.4, "call_transcripts": 0.5, "approval_emails": 0.3, "it_export": 0.1,
+             "notice": 0.1}
+NO_RULE = {"draft", "archive", "withdrawn", "lapsed", "superseded", "not_lanesure", "proposed", "unreadable"}
+
+
+def tok(s):
+    return re.findall(r"[a-z0-9]+", s.lower())
+
+
+def expand(q):
+    extra = [v for k, v in SYNONYMS.items() if re.search(k, q, re.I)]
+    return q + " " + " ".join(extra)
+
+
+class Index:
+    def __init__(self, chunks):
+        self.chunks = chunks
+        self.docs = [tok(f"{c['file']} {c['locator']} {c['meta'].get('subject') or ''} {c['text']}") for c in chunks]
+        self.bm25 = BM25Okapi(self.docs)
+
+    def allowed(self, c, role):
+        if c["meta"].get("restricted") and role != "claims_manager":
+            return False
+        if c["meta"].get("doc_type") in ("it_export",):
+            return False
+        return True
+
+    def search(self, question, role, k=8, rules_only=True, extra_terms=""):
+        q = tok(expand(question) + " " + extra_terms)
+        scores = self.bm25.get_scores(q)
+        ranked = []
+        for i, s in enumerate(scores):
+            c = self.chunks[i]
+            if s <= 0 or not self.allowed(c, role):
+                continue
+            st = c["meta"].get("status")
+            if rules_only and st in NO_RULE:
+                continue
+            boost = AUTHORITY.get(c["meta"].get("doc_type"), 0.8)
+            ranked.append((s * (1 + math.log(boost + 1)), i))
+        ranked.sort(reverse=True)
+        top = [self.chunks[i] for _, i in ranked[:k]]
+        return self.follow_refs(self.follow_refs(top, role), role)
+
+    def search_excluded(self, question, role, k=4):
+        """The best matches among documents that carry no rule (drafts, other insurers, withdrawn), so the answer
+        can say why such a document does not count."""
+        q = tok(expand(question))
+        scores = self.bm25.get_scores(q)
+        ranked = sorted(((s, i) for i, s in enumerate(scores)
+                         if s > 0 and self.chunks[i]["meta"].get("status") in NO_RULE and self.allowed(self.chunks[i], role)),
+                        reverse=True)
+        return [self.chunks[i] for _, i in ranked[:k]]
+
+    def follow_refs(self, top, role):
+        seen = {(c["file"], c["locator"]) for c in top}
+        out = list(top)
+        for c in top:
+            t = c["text"]
+            wanted = []
+            if c["meta"].get("doc_type") == "manual":
+                for m in re.finditer(r"(?<!SOP )[Ss]ection (\d{1,2}\.\d{1,2})", t):
+                    wanted.append((c["file"], f"section {m.group(1)}"))
+                for m in re.finditer(r"\((\d{1,2}\.\d{1,2})\)|\bunder (\d{1,2}\.\d{1,2})|definition (\d{1,2}\.\d{1,2})", t):
+                    n = next(g for g in m.groups() if g)
+                    wanted.append((c["file"], f"section {n}"))
+                if "Annexure C" in t or "endorsement" in t.lower():
+                    sec = re.match(r"section (\d+\.\d+)", c["locator"])
+                    for o in self.chunks:
+                        if o["file"] == c["file"] and o["locator"].startswith("Annexure C, endorsement") and sec \
+                                and re.search(r"\b" + re.escape(sec.group(1)) + r"\b", o["text"]):
+                            wanted.append((o["file"], o["locator"]))
+            if re.search(r"SOP section (\d+)", t):
+                for m in re.finditer(r"SOP section (\d+)", t):
+                    for o in self.chunks:
+                        if o["meta"].get("doc_type") == "sop" and o["meta"].get("status") == "in_force" \
+                                and o["locator"] == f"section {m.group(1)}":
+                            wanted.append((o["file"], o["locator"]))
+            if re.search(r"Grievance Redressal Policy", t) and c["meta"].get("doc_type") != "grievance_policy":
+                for o in self.chunks:  # a short policy: its timelines are spread over a few clauses
+                    if o["meta"].get("doc_type") == "grievance_policy" and o["meta"].get("status") == "in_force":
+                        wanted.append((o["file"], o["locator"]))
+            for m in re.finditer(r"circular LS/CL/(\d{4})/(\d+)", t, re.I):
+                no = f"{m.group(1)}/{m.group(2)}"
+                for o in self.chunks:
+                    if o["meta"].get("circular_no") == no:
+                        wanted.append((o["file"], o["locator"]))
+            for f, loc in wanted:
+                if (f, loc) in seen:
+                    continue
+                for o in self.chunks:
+                    if o["file"] == f and o["locator"] == loc and self.allowed(o, role):
+                        out.append(o)
+                        seen.add((f, loc))
+        return out[:16]
+
+    def claim_file(self, claim_no, role):
+        """Every document on the claim file: letters, field notes, chats, faxes, recordings, SIU cases, emails."""
+        out = []
+        for c in self.chunks:
+            if claim_no in c["meta"].get("claim_nos", []) or claim_no in c["file"]:
+                if c["meta"].get("doc_type") in ("call_transcripts", "it_export"):
+                    continue
+                out.append(c)
+        return out

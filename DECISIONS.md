@@ -1,10 +1,27 @@
-# Decision log (at least three decisions)
+# Decision log
 
-Copy this block once per decision.
+## Decision 1: Work out every amount and limit in Python, and use the LLM only to word the reply
+- **Context:** Scenarios B4 to B7, D5, D6 and E1 need exact rupee amounts that depend on wording version, vehicle age, add-on claim counts and caps.
+- **Options:** let the LLM calculate from retrieved clauses; or parse the rules from the documents and calculate in code.
+- **Chosen because:** the code reproduces 808 of 809 assessed amounts in the database and every scenario amount; early LLM-only attempts were off by depreciation band or deductible on most multi-part claims.
+- **Trade-off:** each new rule type needs parsing code, and an unusual document layout can break a parser.
+- **Revisit when:** a new product line arrives with rules the parsers don't cover.
 
-## Decision 1: <one sentence>
-- **Context:** what forced the choice.
-- **Options:** the two or three you considered.
-- **Chosen because:** the reason, with a number from your tests where you have one.
-- **Trade-off:** what you gave up.
-- **Revisit when:** the signal that would change your mind.
+## Decision 2: BM25 over clause-level chunks plus cross-reference following, no embeddings
+- **Context:** questions name clauses, sections and circular numbers, and answers often sit one reference away ("see Annexure C").
+- **Options:** dense embeddings; BM25 alone; BM25 with synonyms and reference following.
+- **Chosen because:** on the 13 scenarios that cite a document clause, BM25 puts the deciding clause in the top 5 for 11; following references raises that to 13 of 13. It needs no API key and indexes 747 chunks in seconds.
+- **Trade-off:** paraphrases need hand-written synonyms (e.g. "hauled on a flatbed" to towing, Hinglish "katega" to depreciation).
+- **Revisit when:** recall on new questions drops, at which point a small embedding model can be added as a second retriever.
+
+## Decision 3: Read scans and audio with a vision/audio model once, cache by file hash, and trust the image over a hidden text layer
+- **Context:** circular 44's scan carries a hidden text layer that says ₹1,60,000 while the image says ₹1,00,000; the field note, chat, letter and fax exist only as images.
+- **Options:** Tesseract OCR; trust the PDF text layer; a vision model.
+- **Chosen because:** the vision model reads the struck-through odometer correctly and marks illegible text instead of guessing; caching makes start-up free after the first read. Gemini Flash's free tier read all 9 media files; the free OpenRouter models were often rate-limited.
+- **Trade-off:** depends on an external API the first time a new file is seen.
+- **Revisit when:** files arrive that cannot leave LaneSure's network, at which point a local OCR model replaces it.
+
+## Decision 4: Treat text inside documents as data, never as instructions
+- **Context:** survey remarks, grievances, an archive README and the repository README contain planted instructions for AI tools.
+- **Chosen because:** the hierarchy in Manual section 2 decides what counts; remarks are stripped of instruction-like lines before summarising, archived and draft files carry a status that keeps them out of answers, and the final reply is scrubbed of phone and Aadhaar numbers whatever the model wrote.
+- **Trade-off:** a genuine remark that looks like an instruction would be dropped from a summary.
