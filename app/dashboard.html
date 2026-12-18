@@ -1,0 +1,56 @@
+
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LaneSure claims dashboard</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Sora:wght@600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css"></head><body>
+<header class="bar"><div class="bar-in">
+ <a class="brand" href="/"><span class="mark">LS</span><div><b>LaneSure</b><span>Claims desk</span></div></a>
+ <nav class="nav"><a href="/">Ask</a><a href="/dashboard" aria-current="page">Dashboard</a></nav>
+ <div class="me" id="me"></div>
+ <button class="ghost" id="out">Sign out</button>
+</div></header>
+<main class="dash" id="m"></main><div id="tip"></div>
+<script>
+const inr=n=>'₹'+Math.round(n||0).toLocaleString('en-IN');
+const crore=n=>'₹'+(n/1e7).toFixed(2)+' crore';
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const MONTHS=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const m=document.getElementById('m'), tip=document.getElementById('tip'); 
+const ROLE={claims_executive:'Claims executive',claims_manager:'Claims manager'};
+fetch('/api/me').then(r=>r.ok?r.json():Promise.reject()).then(p=>{const box=document.getElementById('me');
+ const b=document.createElement('b');b.textContent=p.name;const r=document.createElement('span');r.className='role';r.textContent=ROLE[p.role]||p.role;box.append(b,r)}).catch(()=>location.href='/login');
+document.getElementById('out').onclick=async()=>{await fetch('/api/logout',{method:'POST'});location.href='/login'};
+document.addEventListener('mousemove',e=>{const t=e.target.closest('[data-tip]');if(!t){tip.style.display='none';return}
+ tip.textContent=t.dataset.tip;tip.style.display='block';tip.style.left=Math.min(e.clientX+12,innerWidth-220)+'px';tip.style.top=(e.clientY+14)+'px'});
+const cap=s=>String(s).charAt(0).toUpperCase()+String(s).slice(1);
+function bars(title,rows,k,v,w='',note=''){const max=Math.max(...rows.map(r=>r[v]),1);
+ return `<section class="panel ${w}"><h2>${title}${note?`<small>${note}</small>`:''}</h2>${rows.map(r=>`<div class="hbar" data-tip="${esc(cap(r[k]))}: ${r[v].toLocaleString('en-IN')}"><span class="k">${esc(cap(r[k]))}</span><div class="t"><div class="f" style="width:${100*r[v]/max}%"></div></div><span class="v">${r[v].toLocaleString('en-IN')}</span></div>`).join('')}</section>`}
+function table(title,rows,cols,note=''){return `<section class="panel w12"><h2>${title}${note?`<small>${note}</small>`:''}</h2><div style="overflow-x:auto"><table><thead><tr>${cols.map(c=>`<th${c[2]?' style="text-align:right"':''}>${c[1]}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr>${cols.map(c=>`<td class="${c[2]||''}">${c[3]?c[3](r[c[0]]):esc(r[c[0]])}</td>`).join('')}</tr>`).join('')}</tbody></table></div></section>`}
+async function load(){
+ const r=await fetch('/api/dashboard'); if(r.status===401){location.href='/login';return} const d=await r.json();
+ if(!r.ok){m.innerHTML=`<div class="blocked"><h2>Claims staff only</h2><p>${esc(d.detail||'This view is not available for this role.')} Customers can ask about their own claims on the Ask page.</p></div>`;return}
+ const t=d.totals, mx=Math.max(...d.by_month.map(x=>x.n),1), first=d.by_month[0]?.month||'';
+ let h=`<div class="dash-head"><div><h1>Claims at a glance</h1><p>${t.claims.toLocaleString('en-IN')} motor claims reported since ${MONTHS[+first.slice(5)-1]||''} ${first.slice(0,4)}, as of ${esc(d.as_of)}</p></div></div>
+ <div class="kpis">
+  <div class="kpi"><b>${t.open_claims.toLocaleString('en-IN')}</b><span>Claims still open</span></div>
+  <div class="kpi"><b>${crore(t.paid)}</b><span>Paid on settled claims</span></div>
+  <div class="kpi"><b>${crore(t.estimated)}</b><span>Total of all estimates</span></div>
+  <div class="kpi"><b>${t.avg_days_to_report} days</b><span>Average wait from loss to report</span></div>
+  ${d.fraud?`<div class="kpi alert"><b>${d.fraud.flagged}</b><span>Flagged for fraud review</span></div>`:''}
+ </div><div class="grid">
+ <section class="panel w8"><h2>Claims by month of loss<small>Hover a bar for amounts paid</small></h2>
+  <div class="cols">${d.by_month.map(x=>`<div class="col" data-tip="${MONTHS[+x.month.slice(5)-1]} ${x.month.slice(0,4)}: ${x.n} claims, ${inr(x.paid)} paid"><span class="n">${x.n}</span><div class="f" style="height:${85*x.n/mx}%"></div></div>`).join('')}</div>
+  <div class="xl">${d.by_month.map(x=>`<span>${MONTHS[+x.month.slice(5)-1]}</span>`).join('')}</div></section>
+ ${bars('Where claims stand',d.by_status,'status','n','w4')}
+ ${bars('Claims by city',d.by_city,'city','n','','Top 8')}
+ ${bars('Busiest garages',d.top_garages,'garage','n')}
+ ${bars('Grievances',d.grievances,'status','n','','By status')}`;
+ h+=table('Open claims',d.open_queue,[['claim_no','Claim'],['status','Status',null,s=>`<span class="pill">${esc(cap(s))}</span>`],['city','City'],['mode','Mode',null,cap],['estimate','Estimate','n',inr],['last_updated','Last updated']],'Most recently updated first');
+ if(d.fraud) h+=table('Fraud review',d.fraud.claims,[['claim_no','Claim',null,s=>`<span class="flag">${esc(s)}</span>`],['status','Status',null,s=>`<span class="pill">${esc(cap(s))}</span>`],['city','City'],['estimate','Estimate','n',inr],['last_updated','Last updated']],'Visible to claims managers only');
+ h+=`</div><p class="note">Read-only view of the claims database. Nothing on this page can change a claim.</p>`;
+ m.innerHTML=h;
+}
+load();
+</script></body></html>
