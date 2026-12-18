@@ -340,6 +340,8 @@ def build():
 
 
 GRAPH = build()
+THREADS = {}
+THREAD_LOCK = desk.threading.RLock()
 
 
 # ------------------------------------------------------------------------------------- logging
@@ -388,7 +390,19 @@ def log_ask(req, out, path, intent, ms, error=None):
 def ask(req):
     """Same contract as desk.ask: takes desk.Ask, returns {answer, value, sources, refused, ms}."""
     t = time.time()
-    thread = f"{req.user.id}:{req.conversation_id}" if req.conversation_id else f"once:{uuid.uuid4()}"
+    thread = json.dumps([req.user.id, req.user.role, req.conversation_id]) if req.conversation_id else f"once:{uuid.uuid4()}"
+    with THREAD_LOCK:
+        now = time.monotonic()
+        for old in list(THREADS):
+            if now - THREADS[old] > int(os.environ.get("MEMORY_TTL", "1800")):
+                GRAPH.checkpointer.delete_thread(old)
+                del THREADS[old]
+        if len(THREADS) >= int(os.environ.get("MAX_CONVERSATIONS", "1000")):
+            old = min(THREADS, key=THREADS.get)
+            GRAPH.checkpointer.delete_thread(old)
+            del THREADS[old]
+        GRAPH.checkpointer.delete_thread(thread) if thread.startswith("once:") else None
+        THREADS[thread] = now
     config = {"configurable": {"thread_id": thread}}
     path, intent, error = [], None, None
     try:
@@ -405,6 +419,15 @@ def ask(req):
         error = f"{type(e).__name__}: {str(e)[:200]}"
         out = desk.scrub_reply(reply("Something went wrong while answering. Please rephrase or try again.",
                                      None, [], error=str(e)[:200]), req.user.role)
+    # Keep only follow-up identifiers, not the accumulating checkpoint history.
+    with THREAD_LOCK:
+        state = GRAPH.get_state(config).values
+        memory = {k: state.get(k) for k in ("mem_claim", "mem_policy")}
+        GRAPH.checkpointer.delete_thread(thread)
+        if req.conversation_id:
+            GRAPH.update_state(config, memory, as_node="finish")
+        else:
+            THREADS.pop(thread, None)
     out["ms"] = int((time.time() - t) * 1000)
     log_ask(req, out, path, intent, out["ms"], error)
     return out

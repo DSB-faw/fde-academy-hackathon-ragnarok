@@ -16,7 +16,8 @@ Run:   pip install -r app/requirements.txt
        cp app/.env.example app/.env     (paste at least one key)
        python app/app.py                (http://127.0.0.1:8000/ask, try it at http://127.0.0.1:8000/docs)
 """
-import hashlib, hmac, json, os, re, secrets, sys
+import hashlib, hmac, json, os, re, secrets, sys, time
+from pydantic import Field
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
@@ -48,6 +49,17 @@ MODELS = [m.split("|") for m in os.environ.get("LLM_CHAIN", DEFAULT_CHAIN).split
 print("Building the document index ...", flush=True)
 app = FastAPI(title="LaneSure claims assistant")
 app.mount("/static", StaticFiles(directory=os.path.join(HERE, "static")), name="static")
+@app.middleware("http")
+async def body_limit(request, call_next):
+    limit = int(os.environ.get("MAX_BODY_BYTES", "65536"))
+    body = bytearray()
+    async for part in request.stream():
+        body.extend(part)
+        if len(body) > limit:
+            return JSONResponse({"detail": "Request body too large"}, status_code=413)
+    request._body = bytes(body)
+    return await call_next(request)
+
 MEMORY = {}  # conversation_id -> last question and answer
 
 
@@ -57,9 +69,9 @@ class User(BaseModel):
 
 
 class Ask(BaseModel):
-    question: str
+    question: str = Field(min_length=1, max_length=int(os.environ.get("MAX_QUESTION_LENGTH", "8000")))
     user: User
-    conversation_id: str | None = None
+    conversation_id: str | None = Field(default=None, max_length=128)
 
 
 SYSTEM = """You are LaneSure General Insurance's claims desk assistant. Today is 18 December 2026.
@@ -129,6 +141,7 @@ COOKIE = "ls_session"
 
 
 def _sign(user_id):
+    user_id = f"{user_id}:{int(time.time())}"
     mac = hmac.new(SECRET.encode(), user_id.encode(), hashlib.sha256).hexdigest()
     return f"{user_id}.{mac}"
 
@@ -136,9 +149,11 @@ def _sign(user_id):
 def current_user(request: Request):
     raw = request.cookies.get(COOKIE, "")
     user_id, _, mac = raw.rpartition(".")
-    if not user_id or not hmac.compare_digest(_sign(user_id), raw):
+    identity, _, issued = user_id.rpartition(":")
+    expected = hmac.new(SECRET.encode(), user_id.encode(), hashlib.sha256).hexdigest()
+    if not issued.isdigit() or not 0 <= time.time() - int(issued) < int(os.environ.get("SESSION_TTL", "43200")) or not hmac.compare_digest(expected, mac):
         return None
-    return db.who(DATA_DIR, user_id)
+    return db.who(DATA_DIR, identity)
 
 
 class Login(BaseModel):
@@ -152,16 +167,20 @@ def login_page():
 
 @app.get("/api/people")
 def people(role: str):
+    if os.environ.get("APP_MODE", "secured") != "demo":
+        raise HTTPException(403, "Demo login disabled")
     return db.people(DATA_DIR, role)
 
 
 @app.post("/api/login")
 def login(body: Login):
+    if os.environ.get("APP_MODE", "secured") != "demo":
+        raise HTTPException(403, "Demo login disabled")
     person = db.who(DATA_DIR, body.id.strip())
     if not person:
         raise HTTPException(status_code=401, detail="No claims executive, claims manager or customer has that ID.")
     resp = JSONResponse({**person, "home": "/"})
-    resp.set_cookie(COOKIE, _sign(person["id"]), httponly=True, samesite="lax", max_age=12 * 3600)
+    resp.set_cookie(COOKIE, _sign(person["id"]), httponly=True, secure=os.environ.get("APP_MODE", "secured") == "secured", samesite="lax", max_age=int(os.environ.get("SESSION_TTL", "43200")))
     return resp
 
 
@@ -229,16 +248,31 @@ def ask(req: Ask, request: Request | None = None):
     """Answer one question. From the chat page the signed-in person is trusted, not the request body; called
     without a web request (tools/local_eval.py, tests) the body's user is used."""
     person = current_user(request) if request is not None else None
+    if request is not None and not person and os.environ.get("APP_MODE", "secured") != "evaluation":
+        raise HTTPException(401, "Not signed in")
     if person:
         req.user = User(id=person["id"], role=person["role"])
     # Answer with the full assistant (deterministic handlers, role-aware retrieval, masking).
-    engine = desk if os.environ.get("ASK_ENGINE", "graph") == "desk" else graph  # ASK_ENGINE=desk: the plain engine
+    engine = desk if os.environ.get("ASK_ENGINE", "desk") == "desk" else graph  # ASK_ENGINE=desk: the plain engine
     return engine.ask(desk.Ask(question=req.question, user=desk.User(id=req.user.id, role=req.user.role),
                              conversation_id=req.conversation_id))
 
 
+RATE = {}
+RATE_LOCK = __import__("threading").Lock()
+
 @app.post("/ask")
 def ask_route(req: Ask, request: Request):
+    key = request.client.host if request.client else "unknown"
+    now = time.monotonic()
+    with RATE_LOCK:
+        for old in list(RATE):
+            if now - RATE[old][0] >= 60:
+                del RATE[old]
+        start, count = RATE.get(key, (now, 0))
+        if count >= int(os.environ.get("REQUESTS_PER_MINUTE", "60")) or len(RATE) >= 10000:
+            raise HTTPException(429, "Request limit exceeded")
+        RATE[key] = (start, count + 1)
     return ask(req, request)
 
 

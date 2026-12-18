@@ -169,7 +169,7 @@ class Index:
         return self.wording_on(TODAY)
 
     def allowed(self, c, role):
-        if c["meta"].get("restricted") and role != "claims_manager":
+        if (c["meta"].get("restricted") or c["meta"].get("doc_type") == "siu") and role != "claims_manager":
             return False
         if c["meta"].get("doc_type") in ("it_export",):
             return False
@@ -265,12 +265,21 @@ class Index:
                         seen.add((f, loc))
         return out[:16]
 
-    def claim_file(self, claim_no, role):
+    def claim_file(self, claim_no, role, user_id=None):
         """Every document on the claim file: letters, field notes, chats, faxes, recordings, SIU cases, emails."""
+        if role == "customer":
+            from desk import DATABASE
+            owner = DATABASE.owner_of_claim(claim_no)
+            if not owner or owner["customer_id"] != user_id:
+                return []
         out = []
         for c in self.chunks:
             if claim_no in c["meta"].get("claim_nos", []) or claim_no in c["file"]:
                 if c["meta"].get("doc_type") in ("call_transcripts", "it_export"):
+                    continue
+                if role != "claims_manager" and (c["meta"].get("restricted") or c["meta"].get("doc_type") == "siu"):
+                    continue
+                if role not in {"claims_manager", "claims_executive", "customer"}:
                     continue
                 out.append(c)
         return out

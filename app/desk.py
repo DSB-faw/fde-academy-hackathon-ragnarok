@@ -86,21 +86,41 @@ PHONE = re.compile(r"(\+?91[\s-]?)?\b(0?\d{4,5})[\s-]?(\d{5,6})\b")
 def redact(text, role):
     """Aadhaar numbers: last four digits only, for every role (Manual 9.4). Phone numbers and emails: last four
     characters for everyone but Claims Managers (Manual 9.2, 9.3)."""
-    t = AADHAAR.sub(lambda m: "XXXX XXXX " + m.group(3), text or "")
+    t = text or ""
+    # Currency expressions are business data even when their digits resemble identifiers.
+    amounts = []
+    def save(m):
+        amounts.append(m.group(0))
+        return f"CURRENCYTOKEN{chr(65 + len(amounts) - 1)}END"
+    t = re.sub(r"(?:₹|Rs\.?|INR)\s*[\d,]+(?:\.\d+)?", save, t)
+    t = AADHAAR.sub(lambda m: "XXXX XXXX " + m.group(3), t)
     if role != "claims_manager":
         t = PHONE.sub(lambda m: "•••• " + (m.group(2) + m.group(3))[-4:], t)
-        t = re.sub(r"[\w.+-]+@[\w-]+\.[\w.]+", lambda m: "••••" + m.group(0).split("@")[0][-4:] + "@••••", t)
+        t = re.sub(r"[\w.+-]+@[\w-]+\.[\w.]+", lambda m: mask(m.group(0)), t)
+        t = re.sub(r"(?i)((?:bank\s+)?account(?:\s+(?:number|no))?\s*[:=]?\s*)([\d -]{6,})", lambda m: m[1] + mask(m[2]), t)
+    for i, amount in enumerate(amounts):
+        t = t.replace(f"CURRENCYTOKEN{chr(65+i)}END", amount)
     return t
 
 
 def scrub_reply(out, role):
-    """Last check on everything that leaves: no full Aadhaar for anyone, no full contact details for executives."""
-    for k in ("answer",):
-        out[k] = redact(out.get(k) or "", role) if role != "claims_manager" else \
-            AADHAAR.sub(lambda m: "XXXX XXXX " + m.group(3), out.get(k) or "")
-    if isinstance(out.get("value"), str):
-        out["value"] = AADHAAR.sub(lambda m: "XXXX XXXX " + m.group(3), out["value"])
-    return safety.scrub_unknown_refs(out, KNOWN_REFS)
+    def walk(v, field=""):
+        sensitive = re.search(r"phone|mobile|email|aadhaar|aadhar|bank|account", field, re.I)
+        financial = re.fullmatch(r"amount|payable_amount|estimate_amount|premium|cost|total|value", field, re.I)
+        if isinstance(v, dict):
+            return {k: walk(x, str(k)) for k, x in v.items() if k not in {"error", "model_error"}}
+        if isinstance(v, list):
+            return [walk(x, field) for x in v]
+        if sensitive and v is not None:
+            if re.search(r"aadh?aar|aadhar", field, re.I) or role != "claims_manager":
+                return mask(v)
+        if isinstance(v, str):
+            if financial and re.fullmatch(r"[\d,.]+", v):
+                return v
+            return redact(v, role)
+        return v
+    return safety.scrub_unknown_refs(walk(out), KNOWN_REFS)
+
 
 
 # ------------------------------------------------------------------------------------------- guard
@@ -135,10 +155,14 @@ def authorisation_for(claim_no, customer):
     if not customer:
         return None
     name = customer["full_name"].lower()
-    for c in INDEX.claim_file(claim_no, "customer"):
+    for c in INDEX.claim_file(claim_no, "claims_manager"):
         if c["meta"].get("doc_type") == "authorisation_letter" and c["meta"].get("status") != "unreadable":
             t = c["text"].lower()
-            if re.search(r"authori[sz]e", t) and name in t:
+            scope = re.search(r"status", t) and re.search(r"payable|amount", t)
+            valid = not re.search(r"revoked|expired|unsigned|not authori[sz]", t)
+            dates = re.findall(r"(?:valid until|expires? on)\s+(\d{4}-\d{2}-\d{2})", t)
+            valid = valid and all(parse_date(d) >= TODAY for d in dates)
+            if re.search(r"authori[sz]e", t) and name in t and claim_no.lower() in t and scope and valid and (re.search(r"signed|signature", t) or re.search(r"yours faithfully,?\s*\n\s*[^\n]+\n\s*[^\n]+", t)):
                 return c
     return None
 
@@ -340,7 +364,7 @@ def h_complaint(c, user):
         return None
     raised = how = None
     srcs = []
-    for f in INDEX.claim_file(c["claim_no"], user.role):
+    for f in INDEX.claim_file(c["claim_no"], user.role, user.id):
         if f["meta"].get("doc_type") == "call_recording" and f["meta"].get("status") != "unreadable" \
                 and re.search(r"complain", f["text"], re.I):
             raised = call_date(f["text"])
@@ -508,24 +532,28 @@ def wording_facts():
 
 
 def llm_answer(question, chunks, user, facts="", value_hint=""):
+    chunks = [c for c in chunks if INDEX.allowed(c, user.role) or (user.role == "customer" and not c["meta"].get("restricted") and c["meta"].get("doc_type") not in {"siu", "it_export"} and c["meta"].get("claim_nos") and all(DATABASE.owner_of_claim(n) and DATABASE.owner_of_claim(n)["customer_id"] == user.id for n in c["meta"]["claim_nos"]))]
     ctx = context_block(chunks)
     prompt = (f"ASKER: {ROLE_NAMES.get(user.role, user.role)}\n{wording_facts()}\n{facts}\n\nQUESTION: {question}\n"
               f"{value_hint}\n\nCONTEXT:\n{ctx}")
     try:
         raw = llm.complete(SYSTEM, prompt, max_tokens=2000)
-        j = llm.parse_json(raw) or {"answer": raw, "value": None, "sources": []}
+        j = llm.parse_json(raw)
+        if not isinstance(j, dict) or not isinstance(j.get("answer"), str) or not isinstance(j.get("sources", []), list):
+            return reply("The answer could not be validated. Please try again.", "not_found")
     except Exception as e:
         # every model in the chain failed: say so plainly, never paste raw document text
         return reply("Sorry, I couldn't put an answer together just now because the AI service is busy. "
                      "Please ask again in a moment.", None, [], model_error=str(e)[:200])
     srcs = []
     for s in j.get("sources") or []:
-        for n in re.findall(r"\d+", str(s)):
+        for n in re.findall(r"^\[?(\d+)\]?$", str(s)):
             n = int(n)
             if 1 <= n <= len(chunks):
                 srcs.append(f"{chunks[n - 1]['file']}, {chunks[n - 1]['locator']}")
-    if not srcs and chunks and not j.get("not_found"):
-        srcs = [f"{chunks[0]['file']}, {chunks[0]['locator']}"]
+
+    if not srcs and not j.get("not_found") and not j.get("refused"):
+        return reply("Applicable supporting evidence could not be established.", "not_found")
     unesc = lambda t: re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)), t) if isinstance(t, str) else t
     j["answer"] = unesc(j.get("answer"))
     value = unesc(j.get("value"))
@@ -558,7 +586,7 @@ def doc_question(q, user, facts="", wording=None):
 def claim_file_question(q, c, user, letter_only=False):
     """Questions answered from the claim file: field notes, letters, chats, faxes, recordings, SIU cases."""
     p = DATABASE.policy(c["policy_no"])
-    files = INDEX.claim_file(c["claim_no"], user.role)
+    files = INDEX.claim_file(c["claim_no"], user.role, user.id)
     # a question about one kind of claim-file document that could not be read gets "not found", never a guess
     for kind, pat in (("fax", r"\bfax"), ("customer_chat", r"\bchat\b"), ("field_note", r"field note|handwritten"),
                       ("authorisation_letter", r"\bletter\b|authori[sz]ation"), ("call_recording", r"recording|recorded")):
@@ -634,7 +662,16 @@ GREETING = re.compile(r"\s*(hi|hello|hey|hii+|good (morning|afternoon|evening)|n
 def route(req):
     q = req.question.strip()
     user = req.user
-    conv = CONV.setdefault(req.conversation_id, {}) if req.conversation_id else {}
+    with CONV_LOCK:
+        now = time.monotonic()
+        for key in list(CONV):
+            if now - CONV[key].get("_seen", 0) > int(os.environ.get("MEMORY_TTL", "1800")):
+                del CONV[key]
+        key = (req.user.id, req.user.role, req.conversation_id)
+        if key not in CONV and len(CONV) >= int(os.environ.get("MAX_CONVERSATIONS", "1000")):
+            del CONV[min(CONV, key=lambda k: CONV[k].get("_seen", 0))]
+        conv = CONV.setdefault(key, {}) if req.conversation_id else {}
+        conv["_seen"] = now
     m = CLAIM_RE.search(q)
     claim_no = f"CL-26-{m.group(1)}" if m else None
     pm = POLICY_RE.search(q)

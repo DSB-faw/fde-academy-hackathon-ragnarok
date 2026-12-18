@@ -33,7 +33,7 @@ def _authorizer_for(role):
     """Read-only, and below Claims Manager every read of a manager-only column comes back NULL, so even
     SELECT * or a column picked up through a view or join can't show a fraud flag."""
     def auth(action, arg1=None, arg2=None, *rest):
-        if action == sqlite3.SQLITE_READ and role != "claims_manager" and (arg2 or "").lower() in MANAGER_ONLY_COLUMNS:
+        if action == sqlite3.SQLITE_READ and role != "claims_manager" and (arg2 or "").lower() in (MANAGER_ONLY_COLUMNS | {"phone", "email", "mobile", "account_number", "bank_account", "aadhaar"}):
             return sqlite3.SQLITE_IGNORE
         return _readonly_authorizer(action)
     return auth
@@ -106,6 +106,8 @@ grievances(grievance_id, customer_id, claim_no, raised_on, channel, text, status
 
     def safe_select(self, sql, role):
         """Run one SELECT for staff. Contact details are masked for executives; fraud flags are hidden from them."""
+        if role not in {"claims_manager", "claims_executive"}:
+            raise PermissionError("Staff access required")
         s = sql.strip().rstrip(";")
         if ";" in s or not re.match(r"(?is)^\s*(select|with)\b", s):
             raise ValueError("only one SELECT statement is allowed")
@@ -117,8 +119,11 @@ grievances(grievance_id, customer_id, claim_no, raised_on, channel, text, status
         con = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True)
         con.row_factory = sqlite3.Row
         con.set_authorizer(_authorizer_for(role))
+        import time
+        deadline = time.monotonic() + 2
+        con.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
         try:
-            rows = [dict(r) for r in con.execute(s).fetchall()]
+            rows = [dict(r) for r in con.execute(s).fetchmany(200)]
         finally:
             con.close()
         if role in MASKED_ROLES:
