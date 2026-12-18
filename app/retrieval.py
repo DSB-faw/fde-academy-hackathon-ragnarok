@@ -112,8 +112,11 @@ class Dense:
                 self.vecs = np.load(path)
             else:
                 self.vecs = np.array(list(self.model.embed(texts, batch_size=64)), dtype="float32")
-                os.makedirs(CACHE, exist_ok=True)
-                np.save(path, self.vecs)
+                try:
+                    os.makedirs(CACHE, exist_ok=True)
+                    np.save(path, self.vecs)
+                except OSError:  # read-only disk (serverless): keep the vectors in memory only
+                    pass
             self.vecs /= np.linalg.norm(self.vecs, axis=1, keepdims=True) + 1e-9
             self.ok = True
         except Exception as e:

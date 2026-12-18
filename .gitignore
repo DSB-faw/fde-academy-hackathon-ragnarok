@@ -1,6 +1,7 @@
 # Keys and local settings never go to GitHub
 .env
 **/.env
+.env*
 
 # Python
 __pycache__/
@@ -16,4 +17,7 @@ app/cache/answers.json
 ~$*
 index/
 logs/
-app/cache/vectors_*.npy
+.vercel
+
+# claims filed in the app (newclaims.py)
+app/new_claims.db
