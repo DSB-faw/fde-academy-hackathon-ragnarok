@@ -7,6 +7,3 @@ cryptography
 rank-bm25
 openai
 anthropic
-python-docx
-numpy
-fastembed
