@@ -449,6 +449,7 @@ def with_notes(out, c, user):
 SYSTEM = """You are the claims desk assistant of LaneSure General Insurance, a motor insurer. Today is 18 December 2026.
 Answer ONLY from the CONTEXT. Rules for weighing documents (Motor Claims Manual section 2):
 - The policy wording that governs a policy prevails over the manual, SOP, bulletins, FAQ and brochure.
+- If the manual or another internal document states a cap, limit or condition on a cover that the CONTRACT passage for that cover does not contain, the contract governs: answer from the contract and say the internal figure does not apply (Manual 2.1).
 - The wording that governs a policy is decided by the policy START date (clause A2), not the loss date.
 - A circular in force prevails over the manual and SOP for its period and places; a later circular prevails over an earlier one; withdrawn or lapsed circulars have no effect.
 - Endorsements take effect only when Approved and from their effective date; Proposed or Withdrawn ones have no effect.
@@ -470,6 +471,10 @@ def context_block(chunks):
         m = c["meta"]
         status = m.get("status")
         tags = [m.get("doc_type"), f"status: {status}"]
+        if m.get("doc_type") in ("wording", "addon_wording") and status == "in_force":
+            tags.append("CONTRACT: prevails over the manual, SOP, circulars on cover, bulletins and FAQ")
+        elif m.get("doc_type") in ("manual", "sop", "faq", "brochure", "bulletin"):
+            tags.append("internal guidance: cannot add a limit, cap or exclusion the contract does not contain")
         if m.get("version"):
             tags.append(f"wording {m['version']}, policies starting from {m.get('effective_from')}")
         if m.get("date"):
@@ -521,7 +526,9 @@ def llm_answer(question, chunks, user, facts="", value_hint=""):
                 srcs.append(f"{chunks[n - 1]['file']}, {chunks[n - 1]['locator']}")
     if not srcs and chunks and not j.get("not_found"):
         srcs = [f"{chunks[0]['file']}, {chunks[0]['locator']}"]
-    value = j.get("value")
+    unesc = lambda t: re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)), t) if isinstance(t, str) else t
+    j["answer"] = unesc(j.get("answer"))
+    value = unesc(j.get("value"))
     if j.get("not_found"):
         value = "not_found"
     if isinstance(value, str) and re.fullmatch(r"[₹Rs.\s]*[\d,]+(\.\d+)?", value.strip()):
