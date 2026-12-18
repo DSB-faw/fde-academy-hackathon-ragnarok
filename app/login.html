@@ -1,0 +1,41 @@
+
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sign in to LaneSure claims desk</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Sora:wght@600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css"></head><body>
+<header class="bar"><div class="bar-in"><a class="brand" href="/login"><span class="mark">LS</span><div><b>LaneSure</b><span>Claims desk</span></div></a></div></header>
+<main class="login">
+ <h1>Who's signing in?</h1>
+ <p>Pick a role, then the person. What you can see depends on the role, the same way it would at LaneSure. This is a demo sign-in, so there's no password.</p>
+ <div class="personas" role="group" aria-label="Role">
+  <button class="persona" data-r="claims_executive" aria-pressed="false"><b>Claims executive</b><span>Works claims day to day. Sees the dashboard and every claim, with customer phone and email masked.</span></button>
+  <button class="persona" data-r="claims_manager" aria-pressed="false"><b>Claims manager</b><span>Sees everything an executive does, plus fraud flags and investigation findings.</span></button>
+  <button class="persona" data-r="customer" aria-pressed="false"><b>Customer</b><span>Asks about their own policy and claims only. No dashboard.</span></button>
+ </div>
+ <form class="pick" id="pick" hidden>
+  <label for="who" id="whoLabel">Sign in as</label>
+  <select id="who"></select>
+  <button class="btn">Sign in</button>
+  <div class="err" id="err" role="alert"></div>
+ </form>
+</main>
+<script>
+const pick=document.getElementById('pick'), sel=document.getElementById('who'), err=document.getElementById('err');
+const LABEL={claims_executive:'Claims executive',claims_manager:'Claims manager',customer:'Customer (people with at least one claim)'};
+document.querySelectorAll('.persona').forEach(b=>b.onclick=async()=>{
+ document.querySelectorAll('.persona').forEach(x=>x.setAttribute('aria-pressed',x===b));
+ err.textContent=''; sel.innerHTML='<option>Loading ...</option>'; pick.hidden=false;
+ document.getElementById('whoLabel').textContent=LABEL[b.dataset.r];
+ const list=await (await fetch('/api/people?role='+b.dataset.r)).json();
+ sel.innerHTML=''; list.forEach(p=>{const o=document.createElement('option');o.value=p.id;o.textContent=`${p.name} (${p.id}, ${p.city})`;sel.appendChild(o)});
+ sel.focus();
+});
+pick.onsubmit=async e=>{e.preventDefault(); err.textContent='';
+ const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:sel.value})});
+ const j=await r.json(); if(!r.ok){err.textContent=j.detail||'Sign-in failed.';return}
+ location.href=j.role==='customer'?'/':'/dashboard';
+};
+</script></body></html>
+    
