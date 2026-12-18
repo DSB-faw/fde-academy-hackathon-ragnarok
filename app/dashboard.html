@@ -1,5 +1,6 @@
 
 
+
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>LaneSure claims dashboard</title>
@@ -50,9 +51,7 @@ async function load(){
  ${bars('Grievances',d.grievances,'status','n','','By status')}`;
  h+=table('Open claims',d.open_queue,[['claim_no','Claim'],['status','Status',null,s=>`<span class="pill">${esc(cap(s))}</span>`],['city','City'],['mode','Mode',null,cap],['estimate','Estimate','n',inr],['last_updated','Last updated']],'Most recently updated first');
  if(d.fraud) h+=table('Fraud review',d.fraud.claims,[['claim_no','Claim',null,s=>`<span class="flag">${esc(s)}</span>`],['status','Status',null,s=>`<span class="pill">${esc(cap(s))}</span>`],['city','City'],['estimate','Estimate','n',inr],['last_updated','Last updated']],'Visible to claims managers only');
- const nr=await fetch('/api/claims/new'); const nc=nr.ok?await nr.json():[];
- h+=table('New claims filed by customers',nc,[['claim_no','Claim'],['status','Status',null,s=>`<span class="pill">${esc(cap(s))}</span>`],['customer_id','Customer'],['policy_no','Policy'],['loss_date','Loss'],['loss_city','City'],['cause_label','Cause'],['mode','Mode',null,cap],['garage_name','Garage'],['intimation_date','Filed'],['channel','Via',null,cap],['notes','For review',null,n=>n&&n.length?`<span class="flag" title="${esc(n.join(' '))}">${n.length} to review</span>`:'<span class="muted">-</span>'],['description','What happened']],nc.length?`${nc.length} filed in the app, newest first. Kept apart from the read-only claims database.`:'None filed yet. Customers file from the File a claim page or the chat.');
- h+=`</div><p class="note">Read-only view of the claims database, plus claims customers file in the app. Nothing on this page can change a claim.</p>`;
+ h+=`</div><p class="note">Read-only view of the claims database. Nothing on this page can change a claim.</p>`;
  m.innerHTML=h+'<div id="an"></div>';
  loadAnalysis();
 }

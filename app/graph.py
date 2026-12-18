@@ -1,6 +1,7 @@
 
 
 
+
 r"""LaneSure claims desk assistant as a LangGraph StateGraph.
 
 The graph replaces desk.route()'s if-chain with named steps. Every rule, figure and refusal still comes
@@ -8,7 +9,7 @@ from desk.py, engine.py and rules.py, so the answers stay deterministic where th
 LLM is used only for document, policy, claim-file and count questions.
 
     parse -> guard -> smalltalk -> pick_claim -> load_claim -> classify -> one handler node -> finish
-    parse -> file_claim -> finish       (a customer filing a new claim, one detail per turn)
+    parse -> file_claim -> finish       (filing a claim in the chat; only with CLAIM_FILING=1)
     guard, smalltalk, pick_claim and load_claim can each end the turn early (a refusal, a "which claim?" question,
     or "you can't see this claim"); count and photo_limit fall back to the document search when they have
     no direct answer. Every path ends in finish, which masks personal details by role.
@@ -344,6 +345,9 @@ def wants_new_claim(q):
     return bool(_START.search(q)) and not _ASKING.search(q)
 
 
+CLAIM_FILING = os.environ.get("CLAIM_FILING") == "1"     # off: the team took filing out of the demo
+
+
 def route_after_parse(s: State):
     """A claim being filed, or a request to file one, goes to file_claim; everything else to guard."""
     return "file_claim" if s.get("filing") or wants_new_claim(s["question"]) else "guard"
@@ -607,10 +611,13 @@ def build():
         g.add_node(name, fn)
     for name, fn in HANDLERS.items():
         g.add_node(name, fn)
-    g.add_node("file_claim", file_claim)
     g.add_edge(START, "parse")
-    g.add_conditional_edges("parse", route_after_parse, ["file_claim", "guard"])
-    g.add_edge("file_claim", "finish")
+    if CLAIM_FILING:                          # customers filing a claim in the chat (switched off by default)
+        g.add_node("file_claim", file_claim)
+        g.add_conditional_edges("parse", route_after_parse, ["file_claim", "guard"])
+        g.add_edge("file_claim", "finish")
+    else:
+        g.add_edge("parse", "guard")
     g.add_conditional_edges("guard", done_or("smalltalk"), ["finish", "smalltalk"])
     g.add_conditional_edges("smalltalk", done_or("pick_claim"), ["finish", "pick_claim"])
     g.add_conditional_edges("pick_claim", done_or("load_claim"), ["finish", "load_claim"])

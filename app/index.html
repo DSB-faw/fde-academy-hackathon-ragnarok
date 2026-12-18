@@ -1,5 +1,6 @@
 
 
+
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>LaneSure claims desk</title>
@@ -16,7 +17,7 @@
 </style></head><body>
 <header class="bar"><div class="bar-in">
  <a class="brand" href="/"><span class="mark">LS</span><div><b>LaneSure</b><span>Claims desk</span></div></a>
- <nav class="nav"><a href="/" aria-current="page">Ask</a><a href="/voice">Voice</a><a href="/claim/new" id="fileLink" hidden>File a claim</a><a href="/dashboard" id="dashLink" hidden>Dashboard</a></nav>
+ <nav class="nav"><a href="/" aria-current="page">Ask</a><a href="/voice">Voice</a><a href="/dashboard" id="dashLink" hidden>Dashboard</a></nav>
  <div class="me" id="me"></div>
  <button class="ghost" id="new">New chat</button>
  <button class="ghost" id="out">Sign out</button>
@@ -32,7 +33,7 @@
   </div>
  </section>
 </main>
-<div class="composer"><form id="f"><button type="button" class="ghost" id="mic" title="Speak your question">🎤 Speak</button><input id="q" placeholder="Ask a question" autocomplete="off" aria-label="Question"><button class="btn" id="send">Ask</button><button type="button" class="btn" id="stop" title="Stop the answer and the voice">■ Stop</button><label class="aloud"><input type="checkbox" id="aloud" checked> Read aloud</label></form></div>
+<div class="composer"><form id="f"><button type="button" class="ghost" id="mic" title="Speak your question">🎤 Speak</button><input id="q" placeholder="Ask a question" autocomplete="off" aria-label="Question"><button class="btn" id="send">Ask</button><button type="button" class="btn" id="stop" title="Stop the answer and the voice">■ Stop</button><label class="aloud"><input type="checkbox" id="aloud"> Read aloud</label></form></div>
 <script>
 const log=document.getElementById('log'), q=document.getElementById('q'), send=document.getElementById('send');
 let conv=crypto.randomUUID(), me=null;
@@ -40,7 +41,7 @@ const ROLE={claims_executive:'Claims executive',claims_manager:'Claims manager',
 fetch('/api/me').then(r=>r.ok?r.json():Promise.reject()).then(p=>{me=p;
  const box=document.getElementById('me'); box.innerHTML='';
  const b=document.createElement('b');b.textContent=p.name;const r=document.createElement('span');r.className='role';r.textContent=ROLE[p.role];
- box.append(b,r); document.getElementById('dashLink').hidden=p.role==='customer'; document.getElementById('fileLink').hidden=p.role!=='customer';
+ box.append(b,r); document.getElementById('dashLink').hidden=p.role==='customer';
  if(p.role==='customer'){document.querySelectorAll('.starters button')[2].dataset.q='What is the status of my latest claim?';
   document.querySelectorAll('.starters button')[2].firstChild.textContent='Where is my latest claim?';}
 }).catch(()=>location.href='/login');

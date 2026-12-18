@@ -1,7 +1,9 @@
-.git
+.env
 **/.env
-**/__pycache__
-venv
-.venv
-screenshots
-hackathon
+.venv/
+venv/
+logs/
+index/
+app/new_claims.db
+.git/
+__pycache__/

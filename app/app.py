@@ -1,5 +1,4 @@
 
-
 """LaneSure claims assistant: basic chatbot (step 1).
 
 POST /ask  ->  {"answer", "value", "sources", "refused"}  (see hackathon/API.md)
@@ -158,7 +157,11 @@ def current_user(request: Request):
 
 
 class Login(BaseModel):
-    id: str
+    """Customers sign in with name + car registration number; claims staff with their staff ID."""
+    role: str = "customer"            # "customer" or "staff"
+    name: str | None = None
+    registration_no: str | None = None
+    staff_id: str | None = None
 
 
 @app.get("/login", include_in_schema=False)
@@ -166,22 +169,22 @@ def login_page():
     return FileResponse(os.path.join(HERE, "login.html"))
 
 
-@app.get("/api/people")
-def people(role: str):
-    if os.environ.get("APP_MODE", "open") == "secured":  # secured: no persona sign-in (see SECURITY.md)
-        raise HTTPException(403, "Demo login disabled")
-    return db.people(DATA_DIR, role)
-
-
 @app.post("/api/login")
 def login(body: Login):
-    if os.environ.get("APP_MODE", "open") == "secured":  # secured: no persona sign-in (see SECURITY.md)
-        raise HTTPException(403, "Demo login disabled")
-    person = db.who(DATA_DIR, body.id.strip())
-    if not person:
-        raise HTTPException(status_code=401, detail="No claims executive, claims manager or customer has that ID.")
-    resp = JSONResponse({**person, "home": "/"})
-    resp.set_cookie(COOKIE, _sign(person["id"]), httponly=True, secure=os.environ.get("APP_MODE", "open") == "secured", samesite="lax", max_age=int(os.environ.get("SESSION_TTL", "43200")))
+    # The same message for any mismatch, so the page never confirms that a name or ID exists.
+    if body.role == "staff":
+        person = db.find_staff(DATA_DIR, body.staff_id)
+        if not person:
+            raise HTTPException(status_code=401, detail="We couldn't sign you in with that staff ID.")
+    else:
+        person = db.find_customer(DATA_DIR, body.name, body.registration_no)
+        if not person:
+            raise HTTPException(status_code=401, detail="We couldn't find a policy with that name and car "
+                                                        "registration number. Check both and try again.")
+    resp = JSONResponse({**person, "home": "/" if person["role"] == "customer" else "/dashboard"})
+    resp.set_cookie(COOKIE, _sign(person["id"]), httponly=True,
+                    secure=os.environ.get("APP_MODE", "open") == "secured", samesite="lax",
+                    max_age=int(os.environ.get("SESSION_TTL", "43200")))
     return resp
 
 
@@ -258,59 +261,6 @@ def ask(req: Ask, request: Request | None = None):
     return engine.ask(desk.Ask(question=req.question, user=desk.User(id=req.user.id, role=req.user.role),
                              conversation_id=req.conversation_id))
 
-
-# --- Filing a new claim: customers only, on their own policy. The claims database stays read-only;
-# new claims go to app/new_claims.db (see newclaims.py). The chat can file one too (graph.file_claim).
-
-def _customer(request: Request):
-    person = current_user(request)
-    if not person:
-        raise HTTPException(status_code=401, detail="Not signed in.")
-    if person["role"] != "customer":
-        raise HTTPException(status_code=403, detail="Only a policyholder can file a claim, from their own sign-in.")
-    return person
-
-
-@app.get("/claim/new", include_in_schema=False)
-def claim_form_page(request: Request):
-    person = current_user(request)
-    if not person:
-        return RedirectResponse("/login")
-    if person["role"] != "customer":
-        return RedirectResponse("/dashboard")
-    return FileResponse(os.path.join(HERE, "claim_form.html"), headers={"Cache-Control": "no-store"})
-
-
-@app.get("/api/claims/options")
-def claim_options(request: Request):
-    return newclaims.options(_customer(request)["id"])
-
-
-@app.post("/api/claims")
-def file_claim(body: dict, request: Request):
-    person = _customer(request)
-    res = newclaims.file(person["id"], body, channel="form")
-    if res.get("errors"):
-        return JSONResponse({"errors": res["errors"]}, status_code=422)
-    return res["claim"]
-
-
-@app.get("/api/claims/mine")
-def my_new_claims(request: Request):
-    return newclaims.mine(_customer(request)["id"])
-
-
-@app.get("/api/claims/new")
-def new_claims_for_staff(request: Request):
-    person = current_user(request)
-    if not person:
-        raise HTTPException(status_code=401, detail="Not signed in.")
-    if person["role"] not in db.STAFF_ROLES:
-        raise HTTPException(status_code=403, detail="Claims staff only.")
-    rows = newclaims.all_new()
-    for r in rows:   # the description is the customer's own words: mask phone, email and Aadhaar by role
-        r["description"] = desk.redact(r["description"], person["role"])
-    return rows
 
 RATE = {}
 RATE_LOCK = __import__("threading").Lock()

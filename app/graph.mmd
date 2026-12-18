@@ -26,7 +26,6 @@ graph TD;
 	count(count)
 	photo_limit(photo_limit)
 	doc(doc)
-	file_claim(file_claim)
 	__end__([<p>__end__</p>]):::last
 	__start__ --> parse;
 	approver --> finish;
@@ -59,15 +58,13 @@ graph TD;
 	count -.-> finish;
 	count -.-> photo_limit;
 	doc --> finish;
-	file_claim --> finish;
 	garage --> finish;
 	guard -.-> finish;
 	guard -.-> smalltalk;
 	intimation --> finish;
 	load_claim -.-> classify;
 	load_claim -.-> finish;
-	parse -.-> file_claim;
-	parse -.-> guard;
+	parse --> guard;
 	payable --> finish;
 	photo_limit -.-> doc;
 	photo_limit -.-> finish;

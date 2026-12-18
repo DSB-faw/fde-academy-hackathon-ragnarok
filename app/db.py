@@ -1,4 +1,5 @@
 
+
 """Read-only access to LaneSure's claims database, with role checks.
 
 The database is opened read-only (SQLite URI mode=ro), so nothing here can change it.
@@ -88,6 +89,42 @@ def people(data_dir, role, limit=40):
                      (role,))
     finally:
         con.close()
+
+
+def _norm_name(s):
+    return " ".join(str(s or "").lower().split())
+
+
+def _norm_reg(s):
+    return "".join(ch for ch in str(s or "").upper() if ch.isalnum())
+
+
+def find_customer(data_dir, name, registration_no):
+    """Sign-in for customers: their full name and the registration number of a car they insure with us.
+    Both must match the same customer; names alone repeat (2,400 customers share 1,400 names)."""
+    n, r = _norm_name(name), _norm_reg(registration_no)
+    if not n or not r:
+        return None
+    con = connect(data_dir)
+    try:
+        rows = con.execute("select distinct cu.customer_id id, cu.full_name name, p.registration_no reg "
+                           "from customers cu join policies p on p.customer_id = cu.customer_id").fetchall()
+    finally:
+        con.close()
+    hits = {row["id"]: row["name"] for row in rows if _norm_name(row["name"]) == n and _norm_reg(row["reg"]) == r}
+    if len(hits) != 1:
+        return None
+    cid, nm = next(iter(hits.items()))
+    return {"id": cid, "name": nm, "role": "customer"}
+
+
+def find_staff(data_dir, staff_id):
+    """Sign-in for claims staff: their staff ID (like ST-003)."""
+    sid = str(staff_id or "").strip().upper()
+    if not sid.startswith("ST-"):
+        return None
+    person = who(data_dir, sid)
+    return person if person and person["role"] in STAFF_ROLES else None
 
 
 def who(data_dir, user_id):
