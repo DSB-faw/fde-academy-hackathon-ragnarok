@@ -4,7 +4,14 @@
 <title>LaneSure claims desk</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Sora:wght@600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/static/style.css"></head><body>
+<link rel="stylesheet" href="/static/style.css">
+<style>
+ #f{display:flex;gap:8px;align-items:center}
+ #mic.on,#stop{background:#c62828;color:#fff;border-color:#c62828}
+ #stop{display:none} #stop.show{display:inline-block}
+ #mic:disabled{opacity:.5;cursor:default}
+ .aloud{font-size:13px;display:flex;align-items:center;gap:4px;white-space:nowrap}
+</style></head><body>
 <header class="bar"><div class="bar-in">
  <a class="brand" href="/"><span class="mark">LS</span><div><b>LaneSure</b><span>Claims desk</span></div></a>
  <nav class="nav"><a href="/" aria-current="page">Ask</a><a href="/dashboard" id="dashLink" hidden>Dashboard</a></nav>
@@ -23,7 +30,7 @@
   </div>
  </section>
 </main>
-<div class="composer"><form id="f"><input id="q" placeholder="Ask a question" autocomplete="off" aria-label="Question"><button class="btn" id="send">Ask</button></form></div>
+<div class="composer"><form id="f"><button type="button" class="ghost" id="mic" title="Speak your question">🎤 Speak</button><input id="q" placeholder="Ask a question" autocomplete="off" aria-label="Question"><button class="btn" id="send">Ask</button><button type="button" class="btn" id="stop" title="Stop the answer and the voice">■ Stop</button><label class="aloud"><input type="checkbox" id="aloud" checked> Read aloud</label></form></div>
 <script>
 const log=document.getElementById('log'), q=document.getElementById('q'), send=document.getElementById('send');
 let conv=crypto.randomUUID(), me=null;
@@ -38,15 +45,20 @@ fetch('/api/me').then(r=>r.ok?r.json():Promise.reject()).then(p=>{me=p;
 document.getElementById('out').onclick=async()=>{await fetch('/api/logout',{method:'POST'});location.href='/login'};
 document.getElementById('new').onclick=()=>{conv=crypto.randomUUID();log.querySelectorAll('.turn').forEach(t=>t.remove());document.getElementById('empty').hidden=false};
 document.querySelectorAll('.starters button').forEach(b=>b.onclick=()=>{q.value=b.dataset.q;ask()});
+// Stop: cancels a pending answer, stops listening and stops reading aloud.
+const stopBtn=document.getElementById('stop'); let ctrl=null, stopListening=()=>{};
+function busy(){stopBtn.classList.toggle('show',!!ctrl||('speechSynthesis' in window&&(speechSynthesis.speaking||speechSynthesis.pending)))}
+stopBtn.onclick=()=>{if(ctrl){ctrl.abort();ctrl=null} stopListening(); if('speechSynthesis' in window)speechSynthesis.cancel(); busy()};
 function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e}
 async function ask(){
  const question=q.value.trim(); if(!question)return; q.value=''; send.disabled=true;
+ if(ctrl)ctrl.abort(); ctrl=new AbortController(); const mine=ctrl; busy();
  document.getElementById('empty').hidden=true;
  const turn=el('div','turn'); turn.appendChild(el('div','q',question));
  const a=el('div','a'); a.innerHTML='<span class="dots" aria-label="Working"><i></i><i></i><i></i></span>';
  turn.appendChild(el('div','turn')).appendChild(a); log.appendChild(turn); a.scrollIntoView({block:'end'});
  try{
-  const r=await fetch('/ask',{method:'POST',headers:{'Content-Type':'application/json'},
+  const r=await fetch('/ask',{method:'POST',signal:mine.signal,headers:{'Content-Type':'application/json'},
    body:JSON.stringify({question,conversation_id:conv,user:{id:me.id,role:me.role}})});
   const j=await r.json(); a.innerHTML='';
   if(j.refused){a.classList.add('declined');a.appendChild(el('div','status','Declined'))}
@@ -63,8 +75,24 @@ async function ask(){
     c.appendChild(s); if(x.text)c.appendChild(el('blockquote','',x.text)); d.appendChild(c)});
    a.appendChild(d);
   }
- }catch(err){a.innerHTML='';a.appendChild(el('div','txt','The assistant is not reachable. Check that the server is running, then ask again.'))}
+ if(document.getElementById('aloud').checked&&'speechSynthesis' in window){
+   speechSynthesis.cancel(); const u=new SpeechSynthesisUtterance(j.answer||''); u.lang='en-IN'; u.onend=u.onerror=busy; speechSynthesis.speak(u)}
+ }catch(err){a.innerHTML='';a.appendChild(el('div','txt',err.name==='AbortError'?'Stopped.':'The assistant is not reachable. Check that the server is running, then ask again.'))}
+ if(ctrl===mine)ctrl=null; busy();
  send.disabled=false; q.focus(); a.scrollIntoView({block:'end'});
 }
 document.getElementById('f').onsubmit=e=>{e.preventDefault();ask()};
+// Voice in: the browser's own speech recognition (Chrome, Edge, Safari). Nothing is recorded on the server.
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition, mic=document.getElementById('mic');
+if(!SR){mic.disabled=true;mic.title='Voice input needs Chrome, Edge or Safari'}
+else{
+ const rec=new SR(); rec.lang='en-IN'; rec.interimResults=true; let on=false, said='';
+ rec.onresult=ev=>{let interim='';for(let i=ev.resultIndex;i<ev.results.length;i++){const t=ev.results[i][0].transcript;
+  if(ev.results[i].isFinal)said+=t;else interim+=t}q.value=said+interim};
+ rec.onend=()=>{on=false;mic.classList.remove('on');mic.textContent='🎤 Speak';if(said.trim()){q.value=said;ask()}};
+ rec.onerror=ev=>{q.placeholder='Voice error: '+ev.error};
+ stopListening=()=>{if(on){said='';q.value='';rec.abort()}};
+ mic.onclick=()=>{if(on){rec.stop();return} if('speechSynthesis' in window)speechSynthesis.cancel();
+  said='';on=true;mic.classList.add('on');mic.textContent='■ Stop';rec.start()};
+}
 </script></body></html>

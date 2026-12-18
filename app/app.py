@@ -34,6 +34,7 @@ sys.path.insert(0, HERE)
 import docstore  # noqa: E402
 import db  # noqa: E402
 import claims  # noqa: E402
+import desk  # noqa: E402  the full assistant: rules, payable engine, cited retrieval, role checks
 
 DATA_DIR = os.environ.get("DATA_DIR", os.path.join(HERE, "..", "data"))
 DEFAULT_CHAIN = ("https://api.groq.com/openai/v1|openai/gpt-oss-20b|GROQ_API_KEY,"
@@ -42,7 +43,6 @@ DEFAULT_CHAIN = ("https://api.groq.com/openai/v1|openai/gpt-oss-20b|GROQ_API_KEY
 MODELS = [m.split("|") for m in os.environ.get("LLM_CHAIN", DEFAULT_CHAIN).split(",") if m.count("|") == 2]
 
 print("Building the document index ...", flush=True)
-docstore.build(DATA_DIR)
 app = FastAPI(title="LaneSure claims assistant")
 app.mount("/static", StaticFiles(directory=os.path.join(HERE, "static")), name="static")
 MEMORY = {}  # conversation_id -> last question and answer
@@ -210,6 +210,9 @@ def ask(req: Ask, request: Request):
     person = current_user(request)  # the chat page: trust the signed-in person, not the request body
     if person:
         req.user = User(id=person["id"], role=person["role"])
+    # Answer with the full assistant (deterministic handlers, role-aware retrieval, masking).
+    return desk.ask(desk.Ask(question=req.question, user=desk.User(id=req.user.id, role=req.user.role),
+                             conversation_id=req.conversation_id))
     # Claims, counts, garages, SIU and refusals: answered from the records with role rules in code.
     last = MEMORY.get(req.conversation_id) if req.conversation_id else None
     direct = claims.route(req.question, req.user, DATA_DIR, last["question"] if last else None)

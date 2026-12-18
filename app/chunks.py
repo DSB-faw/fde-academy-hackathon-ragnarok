@@ -175,7 +175,7 @@ def build(data_dir):
     docs = os.path.join(data_dir, "documents")
     chunks = []
     for path in sorted(glob.glob(os.path.join(docs, "**", "*"), recursive=True)):
-        if os.path.isdir(path):
+        if os.path.isdir(path) or os.path.basename(path).startswith(("~$", ".")):  # Office lock files
             continue
         rel = os.path.relpath(path, docs).replace(os.sep, "/")
         name = os.path.basename(path)
