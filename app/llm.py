@@ -9,6 +9,8 @@ import json
 import os
 import re
 import threading
+
+import pii
 import time
 
 from openai import OpenAI
@@ -133,6 +135,10 @@ MODEL_SLOTS = threading.BoundedSemaphore(int(os.environ.get("MAX_MODEL_CONCURREN
 def complete(system, user, max_tokens=900, json_mode=True, budget_s=40):
     """Return the model's text for a prompt, from cache when the same prompt was asked before."""
     chain = text_chain()
+    # personal data never leaves the app: names, phones, emails, ID and account numbers are masked here, the one
+    # place text goes to a model, and names come back into the reply in code (pii.py)
+    table = {}
+    system, user = pii.scrub(system, table), pii.scrub(user, table)
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
     def run():
@@ -153,7 +159,7 @@ def complete(system, user, max_tokens=900, json_mode=True, budget_s=40):
     if not MODEL_SLOTS.acquire(timeout=30):
         raise RuntimeError("Model capacity exceeded")
     try:
-        return cached(["text", system, user], run)
+        return pii.restore(cached(["text", system, user], run), table)
     finally:
         MODEL_SLOTS.release()
 

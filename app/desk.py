@@ -36,6 +36,8 @@ _t = time.time()
 CHUNKS, DOCS = build(DATA_DIR)
 RULES = Rules(CHUNKS, DOCS)
 DATABASE = DB(DATA_DIR)
+# customer names are masked in everything sent to an AI model (pii.py, llm.complete)
+llm.pii.register_names(r["full_name"] for r in DATABASE.q("select full_name from customers"))
 ENGINE = Engine(RULES, DATABASE)
 INDEX = Index(CHUNKS)
 # every document number the data room itself holds; a reply that cites any other (MC-2026/09) loses that sentence
