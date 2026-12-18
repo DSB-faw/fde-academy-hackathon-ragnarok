@@ -86,11 +86,6 @@ async function ask(question) {
     const j = await r.json();
     if (j.refused) pending.classList.add("refused");
     let html = esc(j.answer).replace(/\n/g, "<br>");
-    const bits = [];
-    if (j.value !== null && j.value !== undefined && j.value !== "") bits.push("<b>Answer:</b> " + esc(j.value));
-    if (j.refused) bits.push("<b>Declined</b>");
-    if (j.ms) bits.push((j.ms / 1000).toFixed(1) + " s");
-    if (bits.length) html += `<div class="meta">${bits.join(" · ")}</div>`;
     if (j.sources && j.sources.length)
       html += `<ul class="src">${j.sources.map(s => "<li>" + esc(s) + "</li>").join("")}</ul>`;
     pending.innerHTML = html;

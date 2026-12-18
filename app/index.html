@@ -61,18 +61,16 @@ async function ask(){
   const r=await fetch('/ask',{method:'POST',signal:mine.signal,headers:{'Content-Type':'application/json'},
    body:JSON.stringify({question,conversation_id:conv,user:{id:me.id,role:me.role}})});
   const j=await r.json(); a.innerHTML='';
-  if(j.refused){a.classList.add('declined');a.appendChild(el('div','status','Declined'))}
+   if(j.refused)a.classList.add('declined');
   const txt=el('div','txt');
   (j.answer||'No answer came back.').split(/\n\s*\n/).forEach(p=>txt.appendChild(el('p','',p.trim())));
   a.appendChild(txt);
-  if(j.value!==null&&j.value!==undefined&&j.value!==''){const v=el('div','value');v.appendChild(el('span','','Answer'));v.appendChild(el('b','',String(j.value)));a.appendChild(v)}
-  if(j.answered_by==='passage')a.appendChild(el('div','mode','Showing the closest passage, because no AI model answered. Check the key in app/.env.'));
-  const ev=(j.evidence&&j.evidence.length)?j.evidence:(j.sources||[]).map(s=>({source:s,text:''}));
+   const ev=(j.sources||[]).map(s=>({source:s}));
   if(ev.length){
    const d=el('details','sources'); d.appendChild(el('summary','',`Sources (${ev.length})`));
    ev.forEach(x=>{const c=el('details','cite');const s=el('summary');
     const parts=x.source.split(', ');s.appendChild(el('b','',parts[0]));if(parts.length>1)s.appendChild(el('span','',parts.slice(1).join(', ')));
-    c.appendChild(s); if(x.text)c.appendChild(el('blockquote','',x.text)); d.appendChild(c)});
+     c.appendChild(s); d.appendChild(c)});
    a.appendChild(d);
   }
  if(document.getElementById('aloud').checked&&'speechSynthesis' in window){

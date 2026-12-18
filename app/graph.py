@@ -101,7 +101,13 @@ def pick_claim(s: State):
     if partial and user.role != "customer":
         return {"out": reply("That claim number looks incomplete. Claim numbers look like CL-26-0001234. "
                              "Which claim do you mean?", None, [])}
-    if user.role != "customer" or claim_no or policy_no or not (partial or re.search(r"\bmy (claim|claims)\b", q, re.I)):
+    if claim_no or policy_no or s.get("garage_id"):
+        return {}
+    if user.role != "customer":
+        if desk.personal_claim_question(q):
+            return {"out": reply("Please provide the claim number so I can check the correct record.")}
+        return {}
+    if not (partial or desk.personal_claim_question(q)):
         return {}
     claims = desk.DATABASE.customer_claims(user.id)
     if not claims:
@@ -152,7 +158,7 @@ CLAIM_INTENTS = [
                    r"handwritten|time .*loss|what time|\bsiu\b|physical survey|refer"),
     ("contact", r"phone|mobile|e-?mail|contact"),
     ("remarks", r"remark|surveyor (said|wrote|noted)|survey note"),
-    ("approver", r"authority|who (can|may|should|must|will) approve|approver|who approves"),
+    ("approver", r"authority|who (can|may|should|must|will|needs to|has to) approve|approver|who approves"),
     ("payable", r"how much|payable|\bpay\b|\bpaid\b|\bowe\b|amount|calculate|work out|settle for"),
     ("intimation", r"on time|\blate\b|intimat|reported in time|deadline"),
     ("status", r"status|where is|progress|what.*happen"),
@@ -163,7 +169,7 @@ def claim_intent(q):
     for name, pat in CLAIM_INTENTS:
         if re.search(pat, q, re.I):
             return name
-    return "claim_file"
+    return "deductions" if desk.DEDUCTION_QUESTION.search(q) else "claim_file"
 
 
 def classify(s: State):
@@ -298,7 +304,7 @@ def finish(s: State):
 
 # -------------------------------------------------------------------------------------- wiring
 
-CLAIM_HANDLERS = {"claim_file": n_claim_file, "contact": n_contact, "remarks": n_remarks, "approver": n_approver,
+CLAIM_HANDLERS = {"deductions": lambda s: {"out": desk.h_deductions(s["claim"], U(s))}, "claim_file": n_claim_file, "contact": n_contact, "remarks": n_remarks, "approver": n_approver,
                   "payable": n_payable, "intimation": n_intimation, "status": n_status}
 HANDLERS = {"authorised": n_authorised, "complaint": n_complaint, **CLAIM_HANDLERS,
             "policy": n_policy, "garage": n_garage, "count": n_count, "photo_limit": n_photo_limit, "doc": n_doc}
