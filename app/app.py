@@ -593,6 +593,12 @@ def home():
     return FileResponse(os.path.join(HERE, "static", "index.html"))
 
 
+@app.get("/chat", response_class=HTMLResponse)
+def chat_page():
+    """The partner's simple chat page, served against the same /ask."""
+    return FileResponse(os.path.join(HERE, "index.html"))
+
+
 @app.get("/health")
 def health():
     return {"chunks": len(CHUNKS), "files": len(DOCS), "wordings": sorted(RULES.wordings)}
