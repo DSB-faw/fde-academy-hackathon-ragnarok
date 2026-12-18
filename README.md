@@ -6,7 +6,7 @@ A claims-desk assistant for LaneSure General Insurance (fictional motor insurer)
 
 | | |
 |---|---|
-| Live assistant | [https://YOUR-URL/ask, and https://YOUR-URL/docs to try it] |
+| Live assistant | https://lanesure-claims-desk-taupe.vercel.app (sign in), API at https://lanesure-claims-desk-taupe.vercel.app/ask, try it at https://lanesure-claims-desk-taupe.vercel.app/docs |
 | Video walkthrough | [link, 8 to 10 minutes, see hackathon/VIDEO.md] |
 | Team | mohit (@bathlamohit) and partner, see [TEAM.md](TEAM.md) |
 

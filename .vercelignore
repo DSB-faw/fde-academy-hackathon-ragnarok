@@ -12,3 +12,5 @@ app/cache/answers.json
 data/database/csv
 data/database/*.sql
 data/documents/~$*
+.env*
+.vercel

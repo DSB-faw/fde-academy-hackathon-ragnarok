@@ -15,3 +15,5 @@ answers.jsonl
 app/cache/answers.json
 ~$*
 index/
+.vercel
+.env*
