@@ -9,7 +9,9 @@
 4. Follow references: a chunk that points elsewhere ("see Annexure C", "section 7.3", "SOP section 4",
    a footnote dagger) pulls the chunk it names into the results, so an endorsement or a later circular is seen.
 """
+import hashlib
 import math
+import os
 import re
 
 from rank_bm25 import BM25Okapi
@@ -40,6 +42,8 @@ AUTHORITY = {"wording": 3.0, "addon_wording": 3.0, "manual": 2.0, "sop": 2.0, "c
              "labour_rate_card": 1.6, "garage_register": 1.0, "bulletin": 1.0, "regional_memo": 1.2,
              "faq": 0.5, "brochure": 0.4, "call_transcripts": 0.5, "approval_emails": 0.3, "it_export": 0.1,
              "notice": 0.1}
+CUSTOMER_HIDDEN = {"call_transcripts", "call_recording", "approval_emails", "authorisation_letter", "field_note",
+                   "customer_chat", "fax", "siu", "audit_report", "it_export", "notice"}
 NO_RULE = {"draft", "archive", "withdrawn", "lapsed", "superseded", "not_lanesure", "proposed", "unreadable"}
 
 
@@ -52,33 +56,78 @@ def expand(q):
     return q + " " + " ".join(extra)
 
 
+EMBED_MODEL = os.environ.get("EMBED_MODEL", "BAAI/bge-small-en-v1.5")
+CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache")
+
+
+class Dense:
+    """Meaning-based search: bge-small vectors (fastembed, ONNX, no GPU), cached on disk by a hash of the chunks.
+    Optional: if fastembed or the model can't load, search falls back to BM25 alone."""
+
+    def __init__(self, texts):
+        self.ok = False
+        if os.environ.get("DENSE", "1") == "0":
+            return
+        try:
+            import numpy as np
+            from fastembed import TextEmbedding
+            self.np = np
+            self.model = TextEmbedding(EMBED_MODEL)
+            key = hashlib.sha256((EMBED_MODEL + "\n".join(texts)).encode()).hexdigest()[:16]
+            path = os.path.join(CACHE, f"vectors_{key}.npy")
+            if os.path.exists(path):
+                self.vecs = np.load(path)
+            else:
+                self.vecs = np.array(list(self.model.embed(texts, batch_size=64)), dtype="float32")
+                os.makedirs(CACHE, exist_ok=True)
+                np.save(path, self.vecs)
+            self.vecs /= np.linalg.norm(self.vecs, axis=1, keepdims=True) + 1e-9
+            self.ok = True
+        except Exception as e:
+            print("Dense search off:", type(e).__name__, str(e)[:120])
+
+    def scores(self, question):
+        v = self.np.array(list(self.model.query_embed([question]))[0], dtype="float32")
+        v /= self.np.linalg.norm(v) + 1e-9
+        return self.vecs @ v
+
+
 class Index:
     def __init__(self, chunks):
         self.chunks = chunks
         self.docs = [tok(f"{c['file']} {c['locator']} {c['meta'].get('subject') or ''} {c['text']}") for c in chunks]
         self.bm25 = BM25Okapi(self.docs)
+        self.dense = Dense([f"{c['locator']}: {c['text'][:1500]}" for c in chunks])
 
     def allowed(self, c, role):
         if c["meta"].get("restricted") and role != "claims_manager":
             return False
         if c["meta"].get("doc_type") in ("it_export",):
             return False
+        # Customers search only rule documents. Anything about a particular person or claim (calls, emails,
+        # letters, field notes, chats, faxes, SIU, internal notices) stays with staff; a customer's own claim
+        # file reaches them only through the claim-level checks in the app.
+        if role == "customer" and (c["meta"].get("doc_type") in CUSTOMER_HIDDEN or c["meta"].get("claim_nos")):
+            return False
         return True
 
     def search(self, question, role, k=8, rules_only=True, extra_terms=""):
         q = tok(expand(question) + " " + extra_terms)
         scores = self.bm25.get_scores(q)
-        ranked = []
-        for i, s in enumerate(scores):
-            c = self.chunks[i]
-            if s <= 0 or not self.allowed(c, role):
-                continue
-            st = c["meta"].get("status")
-            if rules_only and st in NO_RULE:
-                continue
-            boost = AUTHORITY.get(c["meta"].get("doc_type"), 0.8)
-            ranked.append((s * (1 + math.log(boost + 1)), i))
-        ranked.sort(reverse=True)
+        ok = [i for i, c in enumerate(self.chunks)
+              if self.allowed(c, role) and not (rules_only and c["meta"].get("status") in NO_RULE)]
+        boost = {i: 1 + math.log(AUTHORITY.get(self.chunks[i]["meta"].get("doc_type"), 0.8) + 1) for i in ok}
+        ranked = sorted(((scores[i] * boost[i], i) for i in ok if scores[i] > 0), reverse=True)
+        if self.dense.ok:
+            # hybrid: reciprocal rank fusion of keyword and meaning rankings (k=60); keywords weigh a little more,
+            # because questions often name a clause, a circular or a section number
+            d = self.dense.scores(expand(question) + " " + extra_terms)
+            dense_rank = sorted(((d[i] * boost[i], i) for i in ok), reverse=True)[:50]
+            fused = {}
+            for w, lst in ((1.0, ranked[:50]), (float(os.environ.get("DENSE_W", "0.5")), dense_rank)):
+                for r, (_, i) in enumerate(lst):
+                    fused[i] = fused.get(i, 0) + w / (60 + r)
+            ranked = sorted(((v, i) for i, v in fused.items()), reverse=True)
         top = [self.chunks[i] for _, i in ranked[:k]]
         return self.follow_refs(self.follow_refs(top, role), role)
 

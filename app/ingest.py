@@ -372,6 +372,8 @@ def classify(rel, name, text):
         meta.update(doc_type="notice", status="reference")
     elif "field note" in head:
         meta["doc_type"] = "field_note"
+    elif "helpline call transcripts" in head or "call_transcripts" in name.lower():
+        meta.update(doc_type="call_transcripts", status="reference")
     elif "authorisation" in head or "authorise" in low[:1500]:
         meta["doc_type"] = "authorisation_letter"
     elif head.startswith("fax") or "fax" in name.lower():

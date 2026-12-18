@@ -351,10 +351,9 @@ def llm_answer(question, chunks, user, facts="", value_hint=""):
         raw = llm.complete(SYSTEM, prompt, max_tokens=2000)
         j = llm.parse_json(raw) or {"answer": raw, "value": None, "sources": []}
     except Exception as e:
-        top = chunks[0] if chunks else None
-        return reply("The AI model is busy right now, so here is the most relevant passage: " +
-                     (f"{top['file']}, {top['locator']}: {top['text'][:600]}" if top else "none found."),
-                     None, [f"{top['file']}, {top['locator']}"] if top else [], model_error=str(e)[:200])
+        # every model in the chain failed: say so plainly, never paste raw document text
+        return reply("Sorry, I couldn't put an answer together just now because the AI service is busy. "
+                     "Please ask again in a moment.", None, [], model_error=str(e)[:200])
     srcs = []
     for s in j.get("sources") or []:
         for n in re.findall(r"\d+", str(s)):
@@ -451,6 +450,11 @@ POLICY_RE = re.compile(r"LS[-\s]?PC[-\s]?26[-\s]?(\d{6})", re.I)
 GARAGE_RE = re.compile(r"\bG[-\s]?(\d{3})\b")
 
 
+GREETING = re.compile(r"\s*(hi|hello|hey|hii+|good (morning|afternoon|evening)|namaste|thanks|thank you|ok(ay)?|"
+                      r"(hi|hello|hey)?[ ,!]*(my name is|i am|i'm|this is) [a-z]+( [a-z]+)?)[\s,.!]*"
+                      r"((hi|hello|hey|how are you)[\s?.!]*)?", re.I)
+
+
 def route(req):
     q = req.question.strip()
     user = req.user
@@ -468,9 +472,29 @@ def route(req):
     if g:
         return reply(g[0], None, g[1], True)
 
+    # small talk: a greeting, thanks or an introduction gets a short reply, not a document search
+    if GREETING.fullmatch(q):
+        nm = re.search(r"(?:my name is|i am|i'm|this is)\s+([A-Za-z]+)", q, re.I)
+        hello = f"Hello {nm.group(1).title()}! " if nm else ("You're welcome! " if re.search(r"thank", q, re.I) else "Hello! ")
+        return reply(hello + "I'm LaneSure's claims desk assistant. Ask me about a claim (with its number, like "
+                     "CL-26-0001234), a policy, or what the policy wording covers.", None, [])
+
+    # a claim number that was started but not finished ("my claim which is CL")
+    partial = not claim_no and re.search(r"\bCL\b(?!-26-\d{7})|\bCL-\d{0,2}(?:-\d{0,6})?\b(?!\d)", q, re.I)
+    if partial and user.role != "customer":
+        return reply("That claim number looks incomplete. Claim numbers look like CL-26-0001234. Which claim do you mean?",
+                     None, [])
+
     # customers: no claim named -> list their open claims and ask which one (Manual 14.5)
-    if user.role == "customer" and not claim_no and re.search(r"\bmy claim\b", q, re.I) and not policy_no:
+    if user.role == "customer" and not claim_no and not policy_no and (partial or re.search(r"\bmy (claim|claims)\b", q, re.I)):
         claims = DATABASE.customer_claims(user.id)
+        if not claims:
+            return reply("I can't find any claims under your customer ID. If you've just reported a loss, it may take a "
+                         "little while to appear.", "not_found", ["database: claims, policies"])
+        if partial and len(claims) > 1:
+            return reply("That claim number looks incomplete. Your claims are: " +
+                         "; ".join(f"{c['claim_no']} ({c['status']}, loss on {c['loss_date']})" for c in claims) +
+                         ". Which one do you mean?", None, ["database: claims, policies"])
         open_ = [c for c in claims if c["status"] not in ("settled", "rejected")]
         if len(open_) > 1 or (not open_ and len(claims) > 1):
             lst = open_ or claims
