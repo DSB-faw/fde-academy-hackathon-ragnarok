@@ -21,6 +21,7 @@ import datetime as dt
 import hashlib
 import math
 import os
+import tempfile
 import re
 
 from rank_bm25 import BM25Okapi
@@ -93,6 +94,10 @@ EMBED_MODEL = os.environ.get("EMBED_MODEL", "BAAI/bge-small-en-v1.5")
 CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache")
 
 
+# fastembed downloads its models on first use; on a read-only server disk only the temp folder is writable
+MODEL_DIR = os.environ.get("FASTEMBED_CACHE_PATH") or os.path.join(tempfile.gettempdir(), "fastembed_cache")
+
+
 class Rerank:
     """A small cross-encoder that rereads the question with each of the top hits and reorders them.
     RERANK=0 turns it off; if the model cannot load, search runs without it."""
@@ -104,7 +109,7 @@ class Rerank:
             return
         try:
             from fastembed.rerank.cross_encoder import TextCrossEncoder
-            self.model = TextCrossEncoder(self.MODEL)
+            self.model = TextCrossEncoder(self.MODEL, cache_dir=MODEL_DIR)
             self.ok = True
         except Exception as e:
             print("Rerank off:", type(e).__name__, str(e)[:120])
@@ -125,7 +130,7 @@ class Dense:
             import numpy as np
             from fastembed import TextEmbedding
             self.np = np
-            self.model = TextEmbedding(EMBED_MODEL)
+            self.model = TextEmbedding(EMBED_MODEL, cache_dir=MODEL_DIR)
             key = hashlib.sha256((EMBED_MODEL + "\n".join(texts)).encode()).hexdigest()[:16]
             path = os.path.join(CACHE, f"vectors_{key}.npy")
             if os.path.exists(path):
