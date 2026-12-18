@@ -11,3 +11,4 @@ python-docx
 numpy
 fastembed
 snowballstemmer
+langgraph

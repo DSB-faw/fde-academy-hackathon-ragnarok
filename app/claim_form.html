@@ -1,0 +1,131 @@
+
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>File a claim · LaneSure</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Sora:wght@600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css">
+<style>
+ .claimf{max-width:720px;margin:28px auto 60px;padding:0 20px}
+ .claimf h1{font-family:var(--display);font-size:28px;letter-spacing:-.02em;margin:0 0 6px;font-weight:600}
+ .claimf .lead{color:var(--muted);margin:0 0 22px}
+ .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius-lg);padding:22px}
+ .row{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+ @media(max-width:640px){.row{grid-template-columns:1fr}}
+ .fld{display:flex;flex-direction:column;gap:6px;margin-bottom:16px}
+ .fld label,.fld legend{font-weight:600;font-size:14px}
+ .fld small{color:var(--muted);font-size:12.5px}
+ .fld input,.fld select,.fld textarea{font:inherit;color:var(--ink);background:var(--mist);border:1px solid var(--line);border-radius:var(--radius-sm);padding:9px 11px}
+ .fld textarea{min-height:96px;resize:vertical}
+ .fld.bad input,.fld.bad select,.fld.bad textarea{border-color:var(--decline)}
+ .fld .msg{color:var(--decline);font-size:12.5px;min-height:0}
+ fieldset.fld{border:0;padding:0;margin:0 0 16px}
+ .choice{display:flex;gap:10px;flex-wrap:wrap}
+ .choice label{font-weight:400;display:flex;gap:8px;align-items:flex-start;border:1px solid var(--line);border-radius:var(--radius-sm);padding:9px 12px;cursor:pointer;flex:1;min-width:220px}
+ .choice input{margin-top:3px}
+ .actions{display:flex;gap:10px;align-items:center;margin-top:6px}
+ .done{border-left:4px solid var(--lane)}
+ .done h2{font-family:var(--display);margin:0 0 6px;font-weight:600}
+ .done .num{font-family:var(--display);font-size:22px}
+ .done ul{margin:10px 0 0;padding-left:18px;color:var(--muted)}
+ .mine{margin-top:22px}
+ .mine table{width:100%;border-collapse:collapse;font-size:14px}
+ .mine th,.mine td{text-align:left;padding:7px 6px;border-bottom:1px solid var(--line)}
+ .warnbox{background:var(--data-soft);border-radius:var(--radius-sm);padding:10px 12px;font-size:13.5px;margin-bottom:16px}
+</style></head><body>
+<header class="bar"><div class="bar-in">
+ <a class="brand" href="/"><span class="mark">LS</span><div><b>LaneSure</b><span>Claims desk</span></div></a>
+ <nav class="nav"><a href="/">Ask</a><a href="/voice">Voice</a><a href="/claim/new" aria-current="page">File a claim</a></nav>
+ <div class="me" id="me"></div>
+ <button class="ghost" id="out">Sign out</button>
+</div></header>
+<main class="claimf">
+ <h1>File a new claim</h1>
+ <p class="lead">Tell us about the loss. Every field is required. You can also file a claim in the chat by saying "I want to file a claim".</p>
+ <form class="card" id="form" novalidate>
+  <div class="fld" data-f="policy_no"><label for="policy_no">Policy</label><select id="policy_no" name="policy_no"></select><span class="msg"></span></div>
+  <div class="row">
+   <div class="fld" data-f="loss_date"><label for="loss_date">Date of loss</label><input type="date" id="loss_date" name="loss_date"><small>Report as soon as you can: within 48 hours under the current wording.</small><span class="msg"></span></div>
+   <div class="fld" data-f="loss_city"><label for="loss_city">City where it happened</label><select id="loss_city" name="loss_city"></select><span class="msg"></span></div>
+  </div>
+  <fieldset class="fld" data-f="cause"><legend>What caused the damage</legend><div class="choice" id="cause"></div><span class="msg"></span></fieldset>
+  <fieldset class="fld" data-f="mode"><legend>How you'd like it settled</legend><div class="choice" id="mode"></div><span class="msg"></span></fieldset>
+  <div class="fld" data-f="garage_id"><label for="garage_id">Garage that will repair the car</label><select id="garage_id" name="garage_id"></select><small>Network garages in the city you picked.</small><span class="msg"></span></div>
+  <div class="fld" data-f="description"><label for="description">What happened</label><textarea id="description" name="description" maxlength="2000" placeholder="For example: another car hit my rear bumper at a signal; the bumper and the left tail lamp are damaged."></textarea><span class="msg"></span></div>
+  <div class="actions"><button class="btn" id="submit">File claim</button><span class="muted" id="state"></span></div>
+ </form>
+ <div id="loadErr" class="card" hidden style="border-left:4px solid var(--decline);margin-bottom:16px"></div>
+ <div id="result"></div>
+ <section class="mine card" id="mine" hidden><h2 style="margin:0 0 8px;font-family:var(--display);font-weight:600;font-size:18px">Claims you've filed here</h2><div id="mineList"></div></section>
+</main>
+<script>
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const $=id=>document.getElementById(id);
+let OPT=null;
+// Every call says no-store, so the browser never reuses an old answer after a claim is filed.
+const get=u=>fetch(u,{cache:'no-store',credentials:'same-origin'});
+function fail(what,detail){const e=$('loadErr');e.hidden=false;
+ e.innerHTML=`<b>Couldn't ${esc(what)}.</b> <span class="muted">${esc(detail)}</span> <button type="button" class="ghost retry" style="color:var(--ink);border-color:var(--line)">Try again</button>`;
+ e.querySelector('.retry').addEventListener('click',start)}
+async function start(){
+ $('loadErr').hidden=true;
+ let r;
+ try{r=await get('/api/me')}catch(e){fail('reach the server','Check the app is still running, then try again.');return}
+ if(r.status===401){location.href='/login';return}
+ if(!r.ok){fail('load your sign-in',`The server answered ${r.status}.`);return}
+ const p=await r.json();
+ if(p.role!=='customer'){location.href='/dashboard';return}
+ $('me').innerHTML='';const b=document.createElement('b');b.textContent=p.name;const s=document.createElement('span');s.className='role';s.textContent='Customer';$('me').append(b,s);
+ try{await init()}catch(e){fail('load the form',String(e&&e.message||e))}
+}
+start();
+$('out').onclick=async()=>{await fetch('/api/logout',{method:'POST'});location.href='/login'};
+async function init(){
+ const r=await get('/api/claims/options');
+ if(!r.ok)throw new Error(`The form's choices didn't load (server answered ${r.status}).`);
+ OPT=await r.json();
+ if(!OPT.policies.length){$('form').innerHTML='<p>We can\'t find a LaneSure policy in your name, so a claim can\'t be filed from this sign-in.</p>';return}
+ const live=OPT.policies.filter(p=>p.in_force);
+ $('policy_no').innerHTML=(live.length===1?'':'<option value="">Choose a policy</option>')+OPT.policies.map(p=>`<option value="${esc(p.policy_no)}"${!p.in_force?' disabled':''}>${esc(p.policy_no)} · ${esc(p.make)} ${esc(p.model)} · ${esc(p.registration_no)} · ${esc(p.start_date)} to ${esc(p.end_date)}${p.in_force?'':' (not in force today)'}</option>`).join('');
+ if(live.length===1)$('policy_no').value=live[0].policy_no;
+ $('loss_date').max=OPT.today;
+ $('loss_city').innerHTML='<option value="">Choose a city</option>'+OPT.cities.map(c=>`<option>${esc(c)}</option>`).join('');
+ $('cause').innerHTML=OPT.causes.map(c=>`<label><input type="radio" name="cause" value="${c.key}"> ${esc(c.label)}</label>`).join('');
+ $('mode').innerHTML=OPT.modes.map(c=>`<label><input type="radio" name="mode" value="${c.key}"> ${esc(c.label)}</label>`).join('');
+ fillGarages(); $('loss_city').onchange=fillGarages;
+ loadMine();
+}
+function another(){
+ $('form').reset(); $('result').innerHTML=''; showErrors({}); $('state').textContent='';
+ const live=OPT.policies.filter(p=>p.in_force); if(live.length===1)$('policy_no').value=live[0].policy_no;
+ fillGarages(); $('form').hidden=false; window.scrollTo({top:0,behavior:'smooth'});
+}
+function fillGarages(){
+ const city=$('loss_city').value, gs=OPT.garages.filter(g=>g.city===city);
+ $('garage_id').innerHTML=city?('<option value="">Choose a garage</option>'+gs.map(g=>`<option value="${g.garage_id}">${esc(g.name)} (${g.garage_id}, rated ${g.rating})</option>`).join('')):'<option value="">Pick the city first</option>';
+}
+function val(){const f=new FormData($('form'));return Object.fromEntries(['policy_no','loss_date','loss_city','cause','mode','garage_id','description'].map(k=>[k,(f.get(k)||'').toString().trim()]))}
+function showErrors(errs){document.querySelectorAll('.fld').forEach(d=>{const e=errs[d.dataset.f];d.classList.toggle('bad',!!e);d.querySelector('.msg').textContent=e||''});
+ const first=document.querySelector('.fld.bad');if(first)first.scrollIntoView({block:'center'})}
+$('form').onsubmit=async e=>{e.preventDefault(); if(!OPT){start();return}
+ const body=val(), errs={};
+ for(const[k,v] of Object.entries(body)) if(!v) errs[k]='This is required.';
+ if(body.description&&body.description.length<15) errs.description='Please describe what happened in a sentence or two.';
+ showErrors(errs); if(Object.keys(errs).length)return;
+ $('submit').disabled=true;$('state').textContent='Filing...';
+ try{const r=await fetch('/api/claims',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const d=await r.json().catch(()=>({detail:`The server answered ${r.status}.`}));
+  if(r.status===401){location.href='/login';return}
+  if(r.status===422){showErrors(d.errors);return}
+  if(!r.ok){$('state').textContent=d.detail||'Something went wrong. Please try again.';return}
+  $('form').hidden=true;
+  $('result').innerHTML=`<div class="card done"><h2>Claim filed</h2><p>Your claim number is <span class="num">${esc(d.claim_no)}</span>, at status <b>intimated</b>. The claims desk will contact you to arrange a survey of the damage.</p>${d.notes.length?`<ul>${d.notes.map(n=>`<li>${esc(n)}</li>`).join('')}</ul>`:''}<div class="actions" style="margin-top:14px"><a class="btn" href="/" style="text-decoration:none">Ask about this claim</a><button type="button" class="ghost again" style="color:var(--ink);border-color:var(--line)">File another</button></div></div>`;
+  $('result').querySelector('.again').addEventListener('click',another);
+  loadMine();
+ }catch(err){$('state').textContent="Couldn't reach the server. Check the app is still running, then try again."
+ }finally{$('submit').disabled=false;if($('state').textContent==='Filing...')$('state').textContent=''}
+};
+async function loadMine(){const r=await get('/api/claims/mine');if(!r.ok)return;const rows=await r.json();
+ $('mine').hidden=!rows.length;
+ $('mineList').innerHTML=`<table><thead><tr><th>Claim</th><th>Status</th><th>Loss</th><th>Cause</th><th>Filed</th></tr></thead><tbody>${rows.map(c=>`<tr><td>${esc(c.claim_no)}</td><td><span class="pill">Intimated</span></td><td>${esc(c.loss_date)}, ${esc(c.loss_city)}</td><td>${esc(c.cause_label)}</td><td>${esc(c.intimation_date)}</td></tr>`).join('')}</tbody></table>`}
+</script></body></html>

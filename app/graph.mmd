@@ -1,3 +1,9 @@
+
+---
+config:
+  flowchart:
+    curve: linear
+---
 graph TD;
 	__start__([<p>__start__</p>]):::first
 	parse(parse)
@@ -19,6 +25,7 @@ graph TD;
 	count(count)
 	photo_limit(photo_limit)
 	doc(doc)
+	file_claim(file_claim)
 	__end__([<p>__end__</p>]):::last
 	__start__ --> parse;
 	approver --> finish;
@@ -41,13 +48,15 @@ graph TD;
 	count -.-> doc;
 	count -.-> finish;
 	doc --> finish;
+	file_claim --> finish;
 	garage --> finish;
 	guard -.-> finish;
 	guard -.-> pick_claim;
 	intimation --> finish;
 	load_claim -.-> classify;
 	load_claim -.-> finish;
-	parse --> guard;
+	parse -.-> file_claim;
+	parse -.-> guard;
 	payable --> finish;
 	photo_limit -.-> doc;
 	photo_limit -.-> finish;
