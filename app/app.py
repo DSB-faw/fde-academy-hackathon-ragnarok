@@ -205,53 +205,20 @@ def dashboard_data(request: Request):
         raise HTTPException(status_code=403, detail=str(e))
 
 
-@app.post("/ask")
-def ask(req: Ask, request: Request):
-    person = current_user(request)  # the chat page: trust the signed-in person, not the request body
+def ask(req: Ask, request: Request | None = None):
+    """Answer one question. From the chat page the signed-in person is trusted, not the request body; called
+    without a web request (tools/local_eval.py, tests) the body's user is used."""
+    person = current_user(request) if request is not None else None
     if person:
         req.user = User(id=person["id"], role=person["role"])
     # Answer with the full assistant (deterministic handlers, role-aware retrieval, masking).
     return desk.ask(desk.Ask(question=req.question, user=desk.User(id=req.user.id, role=req.user.role),
                              conversation_id=req.conversation_id))
-    # Claims, counts, garages, SIU and refusals: answered from the records with role rules in code.
-    last = MEMORY.get(req.conversation_id) if req.conversation_id else None
-    direct = claims.route(req.question, req.user, DATA_DIR, last["question"] if last else None)
-    if direct is not None:
-        if req.conversation_id:
-            MEMORY[req.conversation_id] = {"question": req.question, "answer": direct["answer"]}
-        return direct
-    prev = MEMORY.get(req.conversation_id) if req.conversation_id else None
-    query = req.question + (" " + prev["question"] if prev else "")
-    hits = docstore.search(query, k=6)
-    context = "\n\n".join(f"[{i}] {h['source']}\n{h['text'][:1800]}" for i, h in enumerate(hits, 1))
-    msgs = [{"role": "system", "content": SYSTEM}]
-    if prev:
-        msgs += [{"role": "user", "content": prev["question"]}, {"role": "assistant", "content": prev["answer"]}]
-    msgs.append({"role": "user", "content":
-                 f"USER: id={req.user.id}, role={req.user.role}\nQUESTION: {req.question}\n\nCONTEXT:\n{context}"})
-    out = parse_json(llm(msgs))
 
-    if out is None:  # no model configured or every provider failed: return the best passage
-        best = hits[0] if hits else None
-        resp = {"answer": (short(clean(best["text"])) if best else "I could not find this in LaneSure's documents."),
-                "value": None if best else "not_found",
-                "sources": [best["source"]] if best else [], "refused": False, "answered_by": "passage"}
-    else:
-        n = out.get("chunk")
-        chosen = hits[n - 1] if isinstance(n, int) and 1 <= n <= len(hits) else None
-        sources = [chosen["source"]] if chosen else []
-        sources += [h["source"] for h in hits[:3] if h["source"] not in sources]
-        value = out.get("value")
-        resp = {"answer": str(out.get("answer") or ""), "value": value,
-                "sources": [] if value == "not_found" else sources, "refused": bool(out.get("refused")),
-                "answered_by": "model"}
-    # Extra field for the chat page: the passage behind each source, shown in a collapsible list.
-    by_source = {h["source"]: h for h in hits}
-    resp["evidence"] = [{"source": src, "text": short(clean(by_source[src]["text"]), 700)}
-                        for src in resp["sources"] if src in by_source]
-    if req.conversation_id:
-        MEMORY[req.conversation_id] = {"question": req.question, "answer": resp["answer"]}
-    return resp
+
+@app.post("/ask")
+def ask_route(req: Ask, request: Request):
+    return ask(req, request)
 
 
 if __name__ == "__main__":

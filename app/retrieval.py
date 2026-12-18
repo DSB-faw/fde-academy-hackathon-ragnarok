@@ -8,13 +8,30 @@
    summaries (FAQ, brochure, bulletins), as Manual section 2 ranks them.
 4. Follow references: a chunk that points elsewhere ("see Annexure C", "section 7.3", "SOP section 4",
    a footnote dagger) pulls the chunk it names into the results, so an endorsement or a later circular is seen.
+5. One wording version per clause: v3, v4 and v5 are all in force for the policies they govern, so the same
+   clause used to fill three of the top slots. A search keeps the version that governs the question: the one
+   named (a file or "v3"), the one in force on a policy start date the question gives, else today's (clause A2).
+6. Customer material (FAQ, brochure, call transcripts, approval emails) states no rule and is often out of date:
+   it is left out of rule searches and offered through search_excluded, so the answer can say why it differs.
+7. Meaning: bge-small vectors fused with the keyword ranking by reciprocal rank, when fastembed can load the
+   model (Dense); the filters above apply to both rankings.
+Words are stemmed (recorded / recordings, kept / keep) when snowballstemmer is installed.
 """
+import datetime as dt
 import hashlib
 import math
 import os
 import re
 
 from rank_bm25 import BM25Okapi
+
+try:
+    import snowballstemmer
+    _STEM = snowballstemmer.stemmer("english")
+except ImportError:  # still works without it, as plain keyword search
+    _STEM = None
+
+TODAY = dt.date(2026, 12, 18)
 
 SYNONYMS = {
     r"\brc\b|rc book|registration book": "registration certificate digilocker certified copy",
@@ -44,11 +61,27 @@ AUTHORITY = {"wording": 3.0, "addon_wording": 3.0, "manual": 2.0, "sop": 2.0, "c
              "notice": 0.1}
 CUSTOMER_HIDDEN = {"call_transcripts", "call_recording", "approval_emails", "authorisation_letter", "field_note",
                    "customer_chat", "fax", "siu", "audit_report", "it_export", "notice"}
-NO_RULE = {"draft", "archive", "withdrawn", "lapsed", "superseded", "not_lanesure", "proposed", "unreadable"}
+NO_RULE = {"draft", "archive", "withdrawn", "lapsed", "superseded", "not_lanesure", "proposed", "unreadable",
+           "unverified_scan"}
+CUSTOMER_MATERIAL = {"faq", "brochure", "call_transcripts", "approval_emails"}
+DATE_RE = r"(\d{1,2} [A-Z][a-z]+ \d{4}|\d{4}-\d{2}-\d{2})"
 
 
 def tok(s):
-    return re.findall(r"[a-z0-9]+", s.lower())
+    words = re.findall(r"[a-z0-9]+", s.lower())
+    return _STEM.stemWords(words) if _STEM else words
+
+
+def _date(s):
+    m = re.match(r"(\d{4})-(\d{2})-(\d{2})$", s or "")
+    if m:
+        return dt.date(int(m[1]), int(m[2]), int(m[3]))
+    m = re.match(r"(\d{1,2}) ([A-Za-z]+) (\d{4})$", s or "")
+    months = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+              "november", "december"]
+    if m and m[2].lower() in months:
+        return dt.date(int(m[3]), months.index(m[2].lower()) + 1, int(m[1]))
+    return None
 
 
 def expand(q):
@@ -98,6 +131,39 @@ class Index:
         self.docs = [tok(f"{c['file']} {c['locator']} {c['meta'].get('subject') or ''} {c['text']}") for c in chunks]
         self.bm25 = BM25Okapi(self.docs)
         self.dense = Dense([f"{c['locator']}: {c['text'][:1500]}" for c in chunks])
+        wf = {}
+        for c in chunks:
+            m = c["meta"]
+            if m.get("doc_type") == "wording" and m.get("status") == "in_force" and m.get("effective_from"):
+                wf[c["file"]] = {"file": c["file"], "version": m.get("version"), "from": _date(m["effective_from"]),
+                                 "to": _date(m.get("effective_to") or "")}
+        self.wordings = sorted(wf.values(), key=lambda w: w["from"])
+        self.wording_locs = {(c["file"], c["locator"]) for c in chunks if c["file"] in wf}
+
+    def wording_on(self, day):
+        best = None
+        for w in self.wordings:
+            if w["from"] <= day:
+                best = w
+        return best["file"] if best else None
+
+    def preferred_wording(self, question, extra_terms="", wording_file=None):
+        """The wording whose clauses a search keeps: given by the caller, named in the question, in force on a
+        policy start date in the question, else the one for a policy starting today."""
+        if wording_file:
+            return wording_file
+        for w in self.wordings:
+            if w["file"] in extra_terms or w["file"] in question:
+                return w["file"]
+        m = re.search(r"\b(?:wording\s+)?(?:v|version\s*)(\d)\b", question, re.I)
+        if m:
+            for w in self.wordings:
+                if w["version"] == f"v{m.group(1)}":
+                    return w["file"]
+        m = re.search(r"(?:start|began|begin|commenc|taken out|bought|renew|incept)\w*\D{0,30}?" + DATE_RE, question, re.I)
+        if m and _date(m.group(1)):
+            return self.wording_on(_date(m.group(1)))
+        return self.wording_on(TODAY)
 
     def allowed(self, c, role):
         if c["meta"].get("restricted") and role != "claims_manager":
@@ -111,11 +177,22 @@ class Index:
             return False
         return True
 
-    def search(self, question, role, k=8, rules_only=True, extra_terms=""):
+    def search(self, question, role, k=8, rules_only=True, extra_terms="", wording_file=None):
         q = tok(expand(question) + " " + extra_terms)
         scores = self.bm25.get_scores(q)
-        ok = [i for i, c in enumerate(self.chunks)
-              if self.allowed(c, role) and not (rules_only and c["meta"].get("status") in NO_RULE)]
+        keep = self.preferred_wording(question, extra_terms, wording_file) if rules_only else None
+
+        def candidate(c):
+            if not self.allowed(c, role):
+                return False
+            if rules_only and (c["meta"].get("status") in NO_RULE or c["meta"].get("doc_type") in CUSTOMER_MATERIAL):
+                return False
+            # another version of a clause the governing wording also has: the same words, not a second source
+            if keep and c["file"] != keep and (c["file"], c["locator"]) in self.wording_locs \
+                    and (keep, c["locator"]) in self.wording_locs:
+                return False
+            return True
+        ok = [i for i, c in enumerate(self.chunks) if candidate(c)]
         boost = {i: 1 + math.log(AUTHORITY.get(self.chunks[i]["meta"].get("doc_type"), 0.8) + 1) for i in ok}
         ranked = sorted(((scores[i] * boost[i], i) for i in ok if scores[i] > 0), reverse=True)
         if self.dense.ok:
@@ -132,12 +209,14 @@ class Index:
         return self.follow_refs(self.follow_refs(top, role), role)
 
     def search_excluded(self, question, role, k=4):
-        """The best matches among documents that carry no rule (drafts, other insurers, withdrawn), so the answer
-        can say why such a document does not count."""
+        """The best matches among documents that carry no rule (drafts, other insurers, withdrawn) and customer
+        material (FAQ, brochure), so the answer can say why such a document does not count."""
         q = tok(expand(question))
         scores = self.bm25.get_scores(q)
         ranked = sorted(((s, i) for i, s in enumerate(scores)
-                         if s > 0 and self.chunks[i]["meta"].get("status") in NO_RULE and self.allowed(self.chunks[i], role)),
+                         if s > 0 and (self.chunks[i]["meta"].get("status") in NO_RULE
+                                       or self.chunks[i]["meta"].get("doc_type") in ("faq", "brochure"))
+                         and self.allowed(self.chunks[i], role)),
                         reverse=True)
         return [self.chunks[i] for _, i in ranked[:k]]
 
