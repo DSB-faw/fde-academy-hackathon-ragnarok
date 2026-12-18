@@ -15,4 +15,3 @@ answers.jsonl
 app/cache/answers.json
 ~$*
 index/
-app/cache/vectors_*.npy

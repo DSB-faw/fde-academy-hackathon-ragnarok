@@ -1,0 +1,14 @@
+.venv
+venv
+.git
+**/.env
+**/__pycache__
+hackathon
+screenshots
+eval
+index
+answers.jsonl
+app/cache/answers.json
+data/database/csv
+data/database/*.sql
+data/documents/~$*
