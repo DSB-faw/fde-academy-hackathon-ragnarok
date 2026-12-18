@@ -36,6 +36,9 @@ def inr(x):
     return ("-₹" if neg else "₹") + s
 
 
+RANK = {"Claims Executive": 1, "Claims Manager": 2, "Head of Claims": 3}
+
+
 class Engine:
     def __init__(self, rules, db):
         self.r, self.db = rules, db
@@ -58,6 +61,13 @@ class Engine:
         steps.append(f"Policy {p['policy_no']} started on {p['start_date']}, so wording {w['version']} applies "
                      f"(clause A2). Car first registered {p['registration_date']}, loss on {c['loss_date']}: "
                      f"{age} completed months old (clause B5).")
+        if w.get("addendum"):
+            a = w["addendum"]
+            steps.append(f"The policy starts on or after {a['from']}, so Rate Card Addendum {a['no']} replaces Schedule A "
+                         f"of wording {w['version']}: plastic, rubber and nylon {w['rates']['plastic']}%, fibreglass "
+                         f"{w['rates']['fibreglass']}%, tyres and batteries {w['rates']['tyre']}%, glass "
+                         f"{w['rates']['glass']}%.")
+            sources.insert(3, a["source"])
         # Nil Depreciation: first N non-rejected claims in the policy year, in order of intimation (N3)
         zd = "ZD" in addons
         ad = self.r.addon
@@ -137,7 +147,8 @@ class Engine:
         a = self.r.approval
         sop = f"{a.get('file', '04_Claims_Desk_SOP.docx')}, section 5"
         if pay["total_loss"]:
-            return {"role": "Head of Claims", "amount": amount, "sources": [sop, f"{self.r.manual_file}, section 8.3"],
+            return {"role": "Head of Claims", "amount_role": "Head of Claims", "referrals": self.referrals(c),
+                    "amount": amount, "sources": [sop, f"{self.r.manual_file}, section 8.3"],
                     "why": "every constructive total loss goes to the Head of Claims (SOP section 5, Manual 8.3)", "pay": pay}
         exec_limit, why_src = a["executive"], [sop]
         note = f"SOP section 5 lets a Claims Executive approve up to {inr(exec_limit)}"
@@ -165,9 +176,94 @@ class Engine:
             role = "Claims Manager"
         else:
             role = "Head of Claims"
-        return {"role": role, "amount": amount, "sources": why_src + pay["sources"][:2], "pay": pay,
+        amount_role = role
+        refs = self.referrals(c)
+        if refs and RANK[role] < RANK["Claims Manager"]:
+            role = "Claims Manager"
+        return {"role": role, "amount_role": amount_role, "amount": amount, "referrals": refs,
+                "sources": [s for r in refs for s in r["sources"]] + why_src + pay["sources"][:2], "pay": pay,
                 "why": f"the payable amount is {inr(amount)}; {note}; above that a Claims Manager approves up to "
                        f"{inr(a['manager'])} (authority is decided by the payable amount, Manual 8.2)"}
+
+    def referrals(self, c):
+        """Reasons a claim must go to a Claims Manager whatever its amount: late intimation (wording F1, SOP 3,
+        Manual 3.3), status 'referred' (SOP 9), a fraud flag (SOP 7, Manual 10.2) and a high-use odometer reading
+        (Manual 4.6). A fraud reason is marked confidential: only Claims Managers may see it (SOP 7, Manual 10.3)."""
+        sop = self.r.approval.get("file", "04_Claims_Desk_SOP.docx")
+        man = self.r.manual_file
+        out = []
+        i = self.intimation(c["claim_no"])
+        if not i["on_time"]:
+            out.append({"kind": "late", "confidential": False,
+                        "why": f"it was intimated late ({i['why']}), so it is referred to a Claims Manager, who decides "
+                               f"whether to accept the delay (clause F1, SOP section 3, Manual 3.3)",
+                        "sources": [f"{i['wording']['file']}, clause F1", f"{sop}, section 3", f"{man}, section 3.3"]})
+        elif c["status"] == "referred":
+            out.append({"kind": "referred", "confidential": False,
+                        "why": "its status is 'referred', which means it is waiting for a Claims Manager (SOP section 9)",
+                        "sources": [f"{sop}, section 9"]})
+        if c.get("fraud_flag"):
+            out.append({"kind": "fraud", "confidential": True,
+                        "why": "it carries a fraud flag, and a flagged claim is referred to a Claims Manager "
+                               "(SOP section 7, Manual 10.2)",
+                        "sources": [f"{sop}, section 7", f"{man}, section 10.2"]})
+        hu, odo = self.r.high_use_km, self.r.odometer(c["claim_no"])
+        if hu and odo and odo.get("km") and odo["km"] > hu["km"]:
+            out.append({"kind": "high_use", "confidential": False,
+                        "why": f"the surveyor's field note records an odometer reading of {inr(odo['km'])[1:]} km, above "
+                               f"{inr(hu['km'])[1:]} km, so it is referred to a Claims Manager before it is assessed, whatever "
+                               f"the estimate (Manual 4.6)",
+                        "sources": [hu["source"], odo["source"]]})
+        return out
+
+    # ---------------------------------------------------------------- physical survey or photographs (SOP 4, Manual 4)
+    def survey(self, claim_no):
+        """Whether the claim may be assessed on photographs: the photo limit in force on the survey date (Manual
+        4.2), but always physical for a night-time loss (Manual 1.16, 4.7), and a high-use vehicle is referred to a
+        Claims Manager before assessment whatever the estimate (Manual 4.6)."""
+        c = self.db.claim(claim_no)
+        sv = self.db.survey(claim_no) or []
+        on = min([d(s["survey_date"]) for s in sv if s.get("survey_date") and d(s["survey_date"]) <= TODAY] or [TODAY])
+        lim = self.photo_limit(c["cause"], on)
+        est = c["estimate_amount"] or 0
+        reasons, sources, physical = [], [], False
+        if lim:
+            sources.append(lim["source"])
+            if est > lim["limit"]:
+                physical = True
+                reasons.append(f"the estimate of {inr(est)} is above the photo-assessment limit of {inr(lim['limit'])} "
+                               f"({lim['source']})")
+        t = self.r.loss_time(claim_no)
+        night = self.r.is_night(t)
+        if night:
+            physical = True
+            n = self.r.night
+            reasons.insert(0, f"the customer reports the loss at {t['text'].replace('at ', '', 1)}, which is a night-time "
+                              f"loss ({n['label']}, Manual 1.16), and a night-time loss is always surveyed physically, "
+                              f"whatever the estimate and whatever the photo-assessment limit (Manual 4.7)")
+            sources = [n["survey_source"], n["source"], t["source"]] + sources
+        hu, odo = self.r.high_use_km, self.r.odometer(claim_no)
+        refer = bool(hu and odo and odo.get("km") and odo["km"] > hu["km"])
+        refer_why = (f"the surveyor's field note records an odometer reading of {inr(odo['km'])[1:]} km, above "
+                     f"{inr(hu['km'])[1:]} km, and a high-use vehicle is referred whatever the estimate (Manual 4.6)"
+                     if refer else None)
+        if refer:
+            reasons.insert(0, f"the field note records {inr(odo['km'])[1:]} km, above {inr(hu['km'])[1:]} km, so the claim is referred "
+                              f"to a Claims Manager before it is assessed, whatever the estimate (Manual 4.6)")
+            sources = [hu["source"], odo["source"]] + sources
+        if not physical and not refer and lim:
+            reasons.append(f"the estimate of {inr(est)} is within the photo-assessment limit of {inr(lim['limit'])} "
+                           f"({lim['source']})")
+        return {"claim": c, "physical": physical, "refer": refer, "limit": lim, "estimate": est, "loss_time": t,
+                "night": night, "odometer": odo, "reasons": reasons, "refer_why": refer_why, "sources": sources + ["database: claims, surveys"]}
+
+    # ---------------------------------------------------------------- towing (Manual 7.2, 7.3, Annexure C)
+    def towing(self, city, on=TODAY):
+        metro = bool(city) and city.lower() in [m.lower() for m in self.r.metro]
+        r = self.r.towing_limit(metro, on)
+        if r:
+            r["city"] = city
+        return r
 
     # ---------------------------------------------------------------- was it intimated on time (F1 + relief)
     def intimation(self, claim_no):

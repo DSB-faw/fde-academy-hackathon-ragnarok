@@ -21,6 +21,17 @@ Test set: the 13 scenarios whose key names the deciding file and clause (`cite`)
 | BM25 + synonyms | 7 of 13 | 11 of 13 | n/a |
 | BM25 + synonyms + reference following | 7 of 13 | 11 of 13 | 13 of 13 |
 
+The live service also merges bge-small vectors into this ranking when the model loads (see Decision 2). The figures above and below were measured with keyword search alone.
+
+Wider check with `tools/retrieval_eval.py`, BM25 only (`DENSE=0`), run on 19 December 2026:
+
+| Question set | Ranked first | In the top 5 |
+|---|---|---|
+| 38 desk questions (14 scenario, 24 reworded) | 24 of 38 | 36 of 38 |
+| 15 paraphrases in `eval/retrieval_paraphrase.jsonl` | 5 of 15 | 7 of 15 |
+
+The vectors are aimed at the paraphrase set; their effect has not been measured yet.
+
 By source type: the text-PDF wordings, manual and SOP are found directly; the scanned circulars (41, 44), the image-only rate addendum, the field note, chat and recording are reached through the claim file or the circular number, since every claim-file document is attached to its claim at ingest.
 
 ## Our own tests
