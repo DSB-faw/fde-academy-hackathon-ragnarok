@@ -74,9 +74,7 @@ There is no extra time beyond 10 minutes. Anything that does not fit belongs in 
 ## Submitting it
 
 1. Upload one video per team by **9 AM**. Choose one of:
-   - **unlisted** on YouTube;
-   - a Loom link;
-   - a Google Drive link set to "Anyone with the link can view".
+   - a Google Drive link: https://drive.google.com/drive/folders/1MX3xkmlIV5qxEvyGYMR6cgk1LQf77SoZ?usp=sharing "Anyone with the link can view".
 2. Open the link in a private browser window, to check that someone who is not signed in can watch it.
 3. Put the link in the table at the top of your `README.md`, and push.
 
