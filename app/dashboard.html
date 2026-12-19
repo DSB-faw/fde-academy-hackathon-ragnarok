@@ -32,7 +32,7 @@ function bars(title,rows,k,v,w='',note=''){const max=Math.max(...rows.map(r=>r[v
  return `<section class="panel ${w}"><h2>${title}${note?`<small>${note}</small>`:''}</h2>${rows.map(r=>`<div class="hbar" data-tip="${esc(cap(r[k]))}: ${r[v].toLocaleString('en-IN')}"><span class="k">${esc(cap(r[k]))}</span><div class="t"><div class="f" style="width:${100*r[v]/max}%"></div></div><span class="v">${r[v].toLocaleString('en-IN')}</span></div>`).join('')}</section>`}
 function table(title,rows,cols,note=''){return `<section class="panel w12"><h2>${title}${note?`<small>${note}</small>`:''}</h2><div style="overflow-x:auto"><table><thead><tr>${cols.map(c=>`<th${c[2]?' style="text-align:right"':''}>${c[1]}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr>${cols.map(c=>`<td class="${c[2]||''}">${c[3]?c[3](r[c[0]]):esc(r[c[0]])}</td>`).join('')}</tr>`).join('')}</tbody></table></div></section>`}
 async function load(){
- const r=await fetch('/api/dashboard'); if(r.status===401){location.href='/login';return} const d=await r.json();
+ const r=await fetch('/api/dashboard',{cache:'no-store'}); if(r.status===401){location.href='/login';return} const d=await r.json();
  if(!r.ok){m.innerHTML=`<div class="blocked"><h2>Claims staff only</h2><p>${esc(d.detail||'This view is not available for this role.')} Customers can ask about their own claims on the Ask page.</p></div>`;return}
  const t=d.totals, mx=Math.max(...d.by_month.map(x=>x.n),1), first=d.by_month[0]?.month||'';
  let h=`<div class="dash-head"><div><h1>Claims at a glance</h1><p>${t.claims.toLocaleString('en-IN')} motor claims reported since ${MONTHS[+first.slice(5)-1]||''} ${first.slice(0,4)}, as of ${esc(d.as_of)}</p></div></div>
@@ -52,7 +52,7 @@ async function load(){
  ${bars('Grievances',d.grievances,'status','n','','By status')}`;
  h+=table('Open claims',d.open_queue,[['claim_no','Claim'],['status','Status',null,s=>`<span class="pill">${esc(cap(s))}</span>`],['city','City'],['mode','Mode',null,cap],['estimate','Estimate','n',inr],['last_updated','Last updated']],'Most recently updated first');
  if(d.fraud) h+=table('Fraud review',d.fraud.claims,[['claim_no','Claim',null,s=>`<span class="flag">${esc(s)}</span>`],['status','Status',null,s=>`<span class="pill">${esc(cap(s))}</span>`],['city','City'],['estimate','Estimate','n',inr],['last_updated','Last updated']],'Visible to claims managers only');
- h+=`</div><p class="note">Read-only view of the claims database. Decisions in My queue are saved in a separate local log, never in the claims database.</p>`;
+ h+=`</div><p class="note">Statuses include decisions made in My queue${d.decisions?` (${d.decisions} so far)`:''}. Those are saved in a separate local decision log; the claims database itself stays read-only.</p>`;
  await window.QP;
  m.innerHTML=h+'<div id="an"></div>';
  loadAnalysis();
@@ -67,7 +67,7 @@ function qcard(q){
  const body=q.total===0?'<p class="qn">No rows. Nothing to review.</p>':`<div class="qwrap"><table><thead><tr>${q.columns.map(c=>`<th>${esc(c.replace(/_/g,' '))}</th>`).join('')}</tr></thead><tbody>${q.rows.map(r=>`<tr>${r.map((v,i)=>`<td class="${typeof v==='number'?'n':''}">${cell(q.columns[i],v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${q.total>q.rows.length?`<p class="qn">Showing the first ${q.rows.length} of ${q.total.toLocaleString('en-IN')} rows.</p>`:''}`;
  return `<details class="q"${q.id==='A1'?' open':''}><summary><span class="qid">${q.id}</span><span class="qt">${esc(q.title)}</span>${badge}</summary>${q.note?`<p class="qn">${esc(q.note)}</p>`:''}${body}</details>`}
 async function loadAnalysis(){
- const box=document.getElementById('an'); const r=await fetch('/api/analytics'); if(!r.ok)return; const d=await r.json();
+ const box=document.getElementById('an'); const r=await fetch('/api/analytics',{cache:'no-store'}); if(!r.ok)return; const d=await r.json();
  const tabs=d.sections.map((s,i)=>`<button class="tab${i?'':' on'}" data-k="${s.key}">${esc(s.title)}<small>${s.queries.length}</small></button>`).join('');
  const panes=d.sections.map((s,i)=>{const issues=s.queries.filter(q=>q.check&&q.total>0).length;
   return `<div class="pane" data-k="${s.key}"${i?' hidden':''}>${s.key==='B'||s.key==='D'?`<p class="qn">${issues?`${issues} of ${s.queries.filter(q=>q.check).length} checks have rows to review.`:'Every check passed.'} A check with zero rows means the rule holds in the data.</p>`:''}${s.queries.map(qcard).join('')}</div>`}).join('');
@@ -78,7 +78,7 @@ async function loadAnalysis(){
 const ACT={approve:'Approve',reject:'Reject',send_back:'Send back to executive',resubmit:'Resubmit to manager'};
 const NEEDS_NOTE={reject:'Reason for rejecting (the customer letter is drafted from this)',send_back:'What should the executive check or change?',resubmit:'What you changed or checked'};
 async function loadQueue(){
- const box=document.getElementById('queue'); const r=await fetch('/api/queue'); if(!r.ok){box.innerHTML='';return}
+ const box=document.getElementById('queue'); const r=await fetch('/api/queue',{cache:'no-store'}); if(!r.ok){box.innerHTML='';return}
  const d=await r.json();
  const row=x=>`<tr><td><b>${esc(x.claim_no)}</b>${x.referred?' <span class="flag">referred</span>':''}</td><td><span class="pill">${esc(cap(x.status))}</span></td><td>${esc(x.city)}</td><td>${esc(cap(String(x.cause).replace(/_/g,' ')))}</td><td class="n">${inr(x.payable)}</td><td>${esc(x.approver)}</td><td>${esc(x.last_updated)}</td><td>${x.note?`<span class="qnote" title="${esc(x.note)}">${esc(x.note.slice(0,60))}${x.note.length>60?'…':''}</span>`:''}</td><td><button class="ghost sm" data-rv="${esc(x.claim_no)}">Review</button></td></tr>`;
  const tbl=(rows,empty)=>rows.length?`<div class="qscroll"><table><thead><tr><th>Claim</th><th>Status</th><th>City</th><th>Cause</th><th style="text-align:right">Payable</th><th>Approver</th><th>Updated</th><th>Note</th><th></th></tr></thead><tbody>${rows.map(row).join('')}</tbody></table></div>`:`<p class="qn">${empty}</p>`;
@@ -93,7 +93,7 @@ rvb.onclick=e=>{if(e.target===rvb)rvb.hidden=true};
 document.addEventListener('keydown',e=>{if(e.key==='Escape')rvb.hidden=true});
 async function openReview(no){
  rv.innerHTML='<p class="qn">Loading…</p>'; rvb.hidden=false;
- const r=await fetch('/api/queue/'+encodeURIComponent(no)); const d=await r.json();
+ const r=await fetch('/api/queue/'+encodeURIComponent(no),{cache:'no-store'}); const d=await r.json();
  if(!r.ok){rv.innerHTML=`<p class="qn">${esc(d.detail||'Not available.')}</p>`;return}
  const c=d.claim, li=a=>a.map(x=>`<li>${esc(x)}</li>`).join('');
  rv.innerHTML=`<header><div><h2>${esc(c.claim_no)}</h2><p>${esc(cap(String(c.cause).replace(/_/g,' ')))} in ${esc(c.loss_city)} on ${esc(c.loss_date)} · ${esc(cap(c.mode))} · policy ${esc(c.policy_no)}</p></div><button class="ghost sm" id="rvx">Close</button></header>
@@ -114,8 +114,11 @@ async function openReview(no){
   const res=await fetch('/api/queue/'+encodeURIComponent(c.claim_no),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:a,note})});
   const out=await res.json();
   if(!res.ok){msg.textContent=out.detail||'That did not work.';rv.querySelectorAll('[data-a]').forEach(x=>x.disabled=false);return}
-  await loadQueue(); openReview(c.claim_no)});
+  msg.textContent=`Saved: ${c.claim_no} is now ${out.status}. Updating the dashboard…`;
+  await refreshAll(); openReview(c.claim_no)});
 }
+// after a decision: queue, charts and analysis all reload, painted together, keeping the scroll position
+async function refreshAll(){const y=scrollY; window.QP=loadQueue(); await load(); scrollTo(0,y)}
 // fetch both at once and paint the page in one go, so nothing jumps after the charts appear
 window.QP=loadQueue();
 load();

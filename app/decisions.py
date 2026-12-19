@@ -154,6 +154,9 @@ def review(person, claim_no):
         notes = []
     surveys = [{"date": s.get("survey_date"), "type": s.get("survey_type"), "remarks": s.get("remarks")}
                for s in desk.DATABASE.survey(claim_no)]
+    c = dict(c)
+    if hist:
+        c["status"], c["last_updated"] = ACTIONS.get(hist[-1]["action"], c["status"]), hist[-1]["at"][:10]
     return {"claim": {k: c.get(k) for k in ("claim_no", "policy_no", "status", "loss_date", "intimation_date", "cause",
                                              "loss_city", "mode", "garage_id", "estimate_amount", "last_updated")},
             "payable": a["amount"], "steps": a["pay"]["steps"], "pay_sources": a["pay"]["sources"],

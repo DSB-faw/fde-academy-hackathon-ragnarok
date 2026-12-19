@@ -69,7 +69,7 @@ def run(data_dir, role):
     allowed = ROLE_SECTIONS.get(role)
     if not allowed:
         raise PermissionError("The dashboard is for claims staff only.")
-    con = db.connect(data_dir)
+    con = db.connect_live(data_dir)  # claims shows staff decisions; the database itself stays read-only
     try:
         view = _view_sql()
         if "D" in allowed and view:

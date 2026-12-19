@@ -25,6 +25,51 @@ def connect(data_dir):
     return con
 
 
+DECISION_STATUS = {"approve": "approved", "reject": "rejected", "send_back": "sent back", "resubmit": "resubmitted"}
+
+
+def decisions_path():
+    """Staff decisions live in their own SQLite file (see decisions.py), never in the claims database."""
+    return os.environ.get("DECISIONS_DB") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "decisions.db")
+
+
+def latest_decisions():
+    """{claim_no: (action, at)} for each claim's latest staff decision; empty if there are none yet."""
+    path = decisions_path()
+    if not os.path.exists(path):
+        return {}
+    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        rows = con.execute("select d.claim_no, d.action, d.at from decisions d join (select claim_no, max(id) id "
+                           "from decisions group by claim_no) m on m.id = d.id").fetchall()
+    except sqlite3.OperationalError:
+        rows = []
+    finally:
+        con.close()
+    return {r[0]: (r[1], r[2]) for r in rows}
+
+
+def connect_live(data_dir):
+    """A read-only connection where `claims` shows each claim's latest staff decision as its status.
+
+    The claims database is still opened read-only: the overlay is a TEMP table and a TEMP view named claims, which
+    SQLite looks up before main.claims and which last only as long as this connection. Every query that reads
+    `claims` (dashboard, analytics) then sees approved, rejected, sent back or resubmitted claims as they are now."""
+    con = connect(data_dir)
+    latest = latest_decisions()
+    if latest:
+        con.execute("create temp table staff_decision (claim_no text primary key, status text, at text)")
+        con.executemany("insert into temp.staff_decision values (?,?,?)",
+                        [(k, DECISION_STATUS.get(a, a), (at or "")[:10]) for k, (a, at) in latest.items()])
+        cols = [r[1] for r in con.execute("pragma main.table_info(claims)")]
+        sel = ", ".join("coalesce(d.status, c.status) as status" if col == "status" else
+                        "coalesce(d.at, c.last_updated) as last_updated" if col == "last_updated" else f"c.{col}"
+                        for col in cols)
+        con.execute(f"create temp view claims as select {sel} from main.claims c "
+                    "left join temp.staff_decision d on d.claim_no = c.claim_no")
+    return con
+
+
 def _rows(con, sql, args=()):
     return [dict(r) for r in con.execute(sql, args)]
 
@@ -32,7 +77,7 @@ def _rows(con, sql, args=()):
 def dashboard(data_dir, role):
     if role not in STAFF_ROLES:
         raise PermissionError("The dashboard is for claims staff only.")
-    con = connect(data_dir)
+    con = connect_live(data_dir)
     try:
         totals = dict(con.execute("""
             select count(*) as claims,
@@ -43,7 +88,8 @@ def dashboard(data_dir, role):
             from claims""").fetchone())
         out = {
             "role": role,
-            "as_of": con.execute("select max(last_updated) from claims").fetchone()[0],
+            "as_of": con.execute("select max(last_updated) from main.claims").fetchone()[0],
+            "decisions": len(latest_decisions()),
             "totals": totals,
             "by_status": _rows(con, "select status, count(*) n from claims group by status order by n desc"),
             "by_city": _rows(con, "select loss_city city, count(*) n from claims group by loss_city order by n desc limit 8"),

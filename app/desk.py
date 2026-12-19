@@ -195,10 +195,39 @@ def can_see_claim(user, claim_no):
 
 # ------------------------------------------------------------------------------------------- handlers
 
+def staff_decision(claim_no):
+    """The latest approve or reject recorded by claims staff on the dashboard (decisions.py), if any.
+    Send-backs and resubmits are internal steps, so the claim still reads as waiting for approval."""
+    try:
+        import decisions
+        hist = decisions.history(claim_no)
+    except Exception:
+        return None
+    d = hist[-1] if hist else None
+    return d if d and d["action"] in ("approve", "reject") else None
+
+
 def h_status(c, user, letter=None):
     st = c["status"]
     srcs = ["database: claims"]
     extra = ""
+    d = staff_decision(c["claim_no"])
+    if d:
+        who = {"claims_manager": "a Claims Manager", "claims_executive": "a Claims Executive"}.get(d["by_role"], "claims staff")
+        if d["action"] == "approve":
+            ans = (f"Claim {c['claim_no']} is approved: {who} approved it on {d['at'][:10]}"
+                   + (f" for {inr(d['amount'])}" if d.get("amount") else "") + ", and payment is pending.")
+            st = "approved"
+        else:
+            ans = f"Claim {c['claim_no']} is rejected: {who} declined it on {d['at'][:10]}."
+            if d.get("note") and user.role == "claims_manager":
+                ans += f" Reason: {d['note']}."
+            elif user.role == "claims_executive":
+                ans += " The reason is in the claim's review history on the dashboard."
+            else:
+                ans += " LaneSure will send you a letter with the reason."
+            st = "rejected"
+        return reply(ans, st, ["claims team decision log"] + srcs)
     if letter:
         srcs.insert(0, f"{letter['file']}, {letter['locator']}")
         extra = " I can share this because the policyholder's written authorisation on the claim file names you (Manual 9.5)."
