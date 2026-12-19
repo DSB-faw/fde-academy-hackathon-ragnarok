@@ -195,6 +195,8 @@ class Index:
         return self.wording_on(TODAY)
 
     def allowed(self, c, role):
+        if role not in ("customer", "claims_executive", "claims_manager"):   # unknown roles see nothing
+            return False
         if (c["meta"].get("restricted") or c["meta"].get("doc_type") == "siu") and role != "claims_manager":
             return False
         if c["meta"].get("doc_type") in ("it_export",):

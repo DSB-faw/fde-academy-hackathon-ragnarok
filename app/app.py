@@ -171,6 +171,9 @@ def login_page():
 
 @app.post("/api/login")
 def login(body: Login):
+    # Persona sign-in has no password, so it is off in APP_MODE=secured (SECURITY.md): use a real identity provider.
+    if os.environ.get("APP_MODE", "open") == "secured":
+        raise HTTPException(status_code=403, detail="Demo sign-in is turned off on this server.")
     # The same message for any mismatch, so the page never confirms that a name or ID exists.
     if body.role == "staff":
         person = db.find_staff(DATA_DIR, body.staff_id)
@@ -292,12 +295,34 @@ def analytics_data(request: Request):
         raise HTTPException(status_code=403, detail=str(e))
 
 
+ROLES = {"customer", "claims_executive", "claims_manager"}
+
+
+def body_identity_ok(user: User, request: Request) -> bool:
+    """The hackathon API contract sends the caller in the request body. Accept it only as a real person:
+    a staff role must match that ID's role in the staff table, a customer ID can never claim a staff role,
+    and an unknown ID can only be a customer (who sees nothing but their own records). With EVAL_KEY set,
+    the body identity also needs a matching X-Eval-Key header."""
+    key = os.environ.get("EVAL_KEY")
+    if key and not hmac.compare_digest(request.headers.get("x-eval-key", ""), key):
+        return False
+    if user.role not in ROLES:
+        return False
+    person = db.who(DATA_DIR, user.id)
+    if user.role == "customer":
+        return person is None or person["role"] == "customer"
+    return person is not None and person["role"] == user.role
+
+
 def ask(req: Ask, request: Request | None = None):
     """Answer one question. From the chat page the signed-in person is trusted, not the request body; called
     without a web request (tools/local_eval.py, tests) the body's user is used."""
     person = current_user(request) if request is not None else None
-    if request is not None and not person and os.environ.get("APP_MODE", "open") == "secured":
-        raise HTTPException(401, "Not signed in")
+    if request is not None and not person:
+        if os.environ.get("APP_MODE", "open") == "secured":
+            raise HTTPException(401, "Not signed in")
+        if not body_identity_ok(req.user, request):
+            raise HTTPException(401, "Unknown user or role")
     if person:
         req.user = User(id=person["id"], role=person["role"])
     # Answer with the full assistant (deterministic handlers, role-aware retrieval, masking).
