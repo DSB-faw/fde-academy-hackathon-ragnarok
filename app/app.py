@@ -237,6 +237,50 @@ def dashboard_data(request: Request):
         raise HTTPException(status_code=403, detail=str(e))
 
 
+class Decision(BaseModel):
+    action: str = Field(max_length=20)
+    note: str = Field(default="", max_length=1000)
+
+
+def _staff(request):
+    person = current_user(request)
+    if not person:
+        raise HTTPException(status_code=401, detail="Not signed in.")
+    if person["role"] not in db.STAFF_ROLES:
+        raise HTTPException(status_code=403, detail="Claims staff only.")
+    return person
+
+
+@app.get("/api/queue")
+def queue_data(request: Request):
+    import decisions
+    return decisions.queue(_staff(request))
+
+
+@app.get("/api/queue/{claim_no}")
+def queue_review(claim_no: str, request: Request):
+    import decisions
+    try:
+        return decisions.review(_staff(request), claim_no.upper())
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@app.post("/api/queue/{claim_no}")
+def queue_decide(claim_no: str, body: Decision, request: Request):
+    import decisions
+    try:
+        return decisions.decide(_staff(request), claim_no.upper(), body.action, body.note)
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 @app.get("/api/analytics")
 def analytics_data(request: Request):
     person = current_user(request)

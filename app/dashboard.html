@@ -13,7 +13,8 @@
  <div class="me" id="me"></div>
  <button class="ghost" id="out">Sign out</button>
 </div></header>
-<main class="dash" id="m"></main><div id="tip"></div>
+<main class="dash"><section id="queue"></section><div id="m"></div></main>
+<div class="rv-back" id="rvb" hidden><aside class="rv" id="rv" role="dialog" aria-modal="true" aria-label="Claim review"></aside></div><div id="tip"></div>
 <script>
 const inr=n=>'₹'+Math.round(n||0).toLocaleString('en-IN');
 const crore=n=>'₹'+(n/1e7).toFixed(2)+' crore';
@@ -51,7 +52,7 @@ async function load(){
  ${bars('Grievances',d.grievances,'status','n','','By status')}`;
  h+=table('Open claims',d.open_queue,[['claim_no','Claim'],['status','Status',null,s=>`<span class="pill">${esc(cap(s))}</span>`],['city','City'],['mode','Mode',null,cap],['estimate','Estimate','n',inr],['last_updated','Last updated']],'Most recently updated first');
  if(d.fraud) h+=table('Fraud review',d.fraud.claims,[['claim_no','Claim',null,s=>`<span class="flag">${esc(s)}</span>`],['status','Status',null,s=>`<span class="pill">${esc(cap(s))}</span>`],['city','City'],['estimate','Estimate','n',inr],['last_updated','Last updated']],'Visible to claims managers only');
- h+=`</div><p class="note">Read-only view of the claims database. Nothing on this page can change a claim.</p>`;
+ h+=`</div><p class="note">Read-only view of the claims database. Decisions in My queue are saved in a separate local log, never in the claims database.</p>`;
  m.innerHTML=h+'<div id="an"></div>';
  loadAnalysis();
 }
@@ -72,5 +73,48 @@ async function loadAnalysis(){
  box.innerHTML=`<section class="analysis"><div class="dash-head"><div><h1>Analysis</h1><p>${d.role==='claims_manager'?'KPIs, rule checks, fraud, grievances and the payable recompute':'Claims KPIs. Rule checks and fraud are for claims managers.'}</p></div></div><div class="tabs" role="tablist">${tabs}</div>${panes}</section>`;
  box.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{box.querySelectorAll('.tab').forEach(x=>x.classList.toggle('on',x===b));box.querySelectorAll('.pane').forEach(p=>p.hidden=p.dataset.k!==b.dataset.k)});
 }
+// ---------------------------------------------------------------- my queue: review and decide
+const ACT={approve:'Approve',reject:'Reject',send_back:'Send back to executive',resubmit:'Resubmit to manager'};
+const NEEDS_NOTE={reject:'Reason for rejecting (the customer letter is drafted from this)',send_back:'What should the executive check or change?',resubmit:'What you changed or checked'};
+async function loadQueue(){
+ const box=document.getElementById('queue'); const r=await fetch('/api/queue'); if(!r.ok){box.innerHTML='';return}
+ const d=await r.json();
+ const row=x=>`<tr><td><b>${esc(x.claim_no)}</b>${x.referred?' <span class="flag">referred</span>':''}</td><td><span class="pill">${esc(cap(x.status))}</span></td><td>${esc(x.city)}</td><td>${esc(cap(String(x.cause).replace(/_/g,' ')))}</td><td class="n">${inr(x.payable)}</td><td>${esc(x.approver)}</td><td>${esc(x.last_updated)}</td><td>${x.note?`<span class="qnote" title="${esc(x.note)}">${esc(x.note.slice(0,60))}${x.note.length>60?'…':''}</span>`:''}</td><td><button class="ghost sm" data-rv="${esc(x.claim_no)}">Review</button></td></tr>`;
+ const tbl=(rows,empty)=>rows.length?`<div style="overflow-x:auto"><table><thead><tr><th>Claim</th><th>Status</th><th>City</th><th>Cause</th><th style="text-align:right">Payable</th><th>Approver</th><th>Updated</th><th>Note</th><th></th></tr></thead><tbody>${rows.map(row).join('')}</tbody></table></div>`:`<p class="qn">${empty}</p>`;
+ box.innerHTML=`<div class="dash-head"><div><h1>My queue</h1><p>Claims waiting for a decision that you have the authority to make. Approving stops at approved; payment is a separate step.</p></div></div>
+ <div class="grid"><section class="panel w12"><h2>To decide<small>${d.mine.length} claims</small></h2>${tbl(d.mine,'Nothing waiting for you.')}</section>
+ ${d.head_of_claims.length?`<section class="panel w12"><h2>Needs the Head of Claims<small>Above the manager limit or a total loss: can't be decided here</small></h2>${tbl(d.head_of_claims,'')}</section>`:''}
+ ${d.decided_by_me.length?`<section class="panel w12"><h2>Decided by you</h2>${tbl(d.decided_by_me,'')}</section>`:''}</div>`;
+ box.querySelectorAll('[data-rv]').forEach(b=>b.onclick=()=>openReview(b.dataset.rv));
+}
+const rvb=document.getElementById('rvb'), rv=document.getElementById('rv');
+rvb.onclick=e=>{if(e.target===rvb)rvb.hidden=true};
+document.addEventListener('keydown',e=>{if(e.key==='Escape')rvb.hidden=true});
+async function openReview(no){
+ rv.innerHTML='<p class="qn">Loading…</p>'; rvb.hidden=false;
+ const r=await fetch('/api/queue/'+encodeURIComponent(no)); const d=await r.json();
+ if(!r.ok){rv.innerHTML=`<p class="qn">${esc(d.detail||'Not available.')}</p>`;return}
+ const c=d.claim, li=a=>a.map(x=>`<li>${esc(x)}</li>`).join('');
+ rv.innerHTML=`<header><div><h2>${esc(c.claim_no)}</h2><p>${esc(cap(String(c.cause).replace(/_/g,' ')))} in ${esc(c.loss_city)} on ${esc(c.loss_date)} · ${esc(cap(c.mode))} · policy ${esc(c.policy_no)}</p></div><button class="ghost sm" id="rvx">Close</button></header>
+ <div class="rv-kpis"><div><span>Payable</span><b>${inr(d.payable)}</b></div><div><span>Estimate</span><b>${inr(c.estimate_amount)}</b></div><div><span>Approver</span><b>${esc(d.approver)}</b></div><div><span>Status</span><b>${esc(cap(c.status))}</b></div></div>
+ <h3>Who may approve</h3><p>${esc(cap(d.why))}.</p>
+ ${d.record_checks.length?`<h3>Record checks</h3><ul class="warn">${li(d.record_checks)}</ul>`:''}
+ <h3>How the payable amount is worked out</h3><ol class="steps">${li(d.steps)}</ol>
+ <p class="src">Sources: ${esc(d.pay_sources.join('; '))}</p>
+ ${d.surveys.length?`<h3>Survey</h3><ul>${li(d.surveys.map(s=>`${s.date||''} ${s.type||''}: ${s.remarks||''}`))}</ul>`:''}
+ ${d.history.length?`<h3>History</h3><ul>${li(d.history.map(h=>`${h.at} · ${ACT[h.action]||h.action} by ${h.by_name} (${(ROLE[h.by_role]||h.by_role)})${h.amount?' at '+inr(h.amount):''}${h.note?' · “'+h.note+'”':''}`))}</ul>`:''}
+ <div class="rv-act">${d.actions.length?`<textarea id="rvn" rows="2" placeholder="Note (needed to reject, send back or resubmit)"></textarea><div class="btns">${d.actions.map(a=>`<button class="${a==='approve'?'primary':a==='reject'?'danger':'ghost'}" data-a="${a}">${ACT[a]}${a==='approve'?' '+inr(d.payable):''}</button>`).join('')}</div><p class="qn" id="rvm"></p>`:`<p class="qn">No action for you on this claim now.</p>`}</div>`;
+ document.getElementById('rvx').onclick=()=>rvb.hidden=true;
+ rv.querySelectorAll('[data-a]').forEach(b=>b.onclick=async()=>{
+  const a=b.dataset.a, note=document.getElementById('rvn').value.trim(), msg=document.getElementById('rvm');
+  if(NEEDS_NOTE[a]&&note.length<5){msg.textContent=NEEDS_NOTE[a]+': please add a short note.';document.getElementById('rvn').focus();return}
+  if(a==='approve'&&!confirm(`Approve ${c.claim_no} for ${inr(d.payable)}? This records your approval; it does not pay the claim.`))return;
+  rv.querySelectorAll('[data-a]').forEach(x=>x.disabled=true);
+  const res=await fetch('/api/queue/'+encodeURIComponent(c.claim_no),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:a,note})});
+  const out=await res.json();
+  if(!res.ok){msg.textContent=out.detail||'That did not work.';rv.querySelectorAll('[data-a]').forEach(x=>x.disabled=false);return}
+  await loadQueue(); openReview(c.claim_no)});
+}
+loadQueue();
 load();
 </script></body></html>

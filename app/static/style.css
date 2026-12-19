@@ -227,3 +227,26 @@ details.cite dl.fields{display:grid;grid-template-columns:max-content 1fr;gap:3p
 details.cite dl.fields dt{color:var(--muted);text-transform:capitalize}
 details.cite dl.fields dd{margin:0;color:var(--ink)}
 details.cite .none{margin:6px 0 2px;font-size:12px;color:var(--muted)}
+
+/* my queue and the claim review panel */
+button.sm{padding:4px 10px;font-size:12.5px}
+.qnote{font-size:12px;color:var(--muted)}
+.rv-back{position:fixed;inset:0;background:rgba(15,23,30,.35);display:flex;justify-content:flex-end;z-index:50}
+.rv-back[hidden]{display:none}
+.rv{width:min(640px,100%);height:100%;overflow-y:auto;background:#fff;padding:20px 24px 28px;box-shadow:-8px 0 30px rgba(0,0,0,.12)}
+.rv header{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:12px}
+.rv header h2{margin:0;font-size:20px}.rv header p{margin:4px 0 0;color:var(--muted);font-size:13px}
+.rv h3{font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin:18px 0 6px}
+.rv p,.rv li{font-size:13.5px;line-height:1.5}
+.rv ul,.rv ol{margin:0;padding-left:20px}
+.rv ul.warn li{color:#9a4b00}
+.rv .src{font-size:12px;color:var(--muted)}
+.rv-kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.rv-kpis div{background:var(--mist);border-radius:var(--radius-sm);padding:8px 10px}
+.rv-kpis span{display:block;font-size:11.5px;color:var(--muted)}.rv-kpis b{font-size:15px}
+.rv-act{margin-top:20px;border-top:1px solid var(--line);padding-top:14px}
+.rv-act textarea{width:100%;box-sizing:border-box;font:inherit;font-size:13.5px;padding:8px 10px;border:1px solid var(--line);border-radius:var(--radius-sm)}
+.rv-act .btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.rv-act button.primary{background:var(--ink);color:#fff;border:0;border-radius:999px;padding:8px 16px;font-weight:600;cursor:pointer}
+.rv-act button.danger{background:#fff;color:#b42318;border:1px solid #b42318;border-radius:999px;padding:8px 16px;font-weight:600;cursor:pointer}
+.rv-act button:disabled{opacity:.5;cursor:default}

@@ -25,3 +25,4 @@ logs/
 # claims filed in the app (newclaims.py)
 app/new_claims.db
  
+app/decisions.db
