@@ -258,8 +258,13 @@ def ask(req: Ask, request: Request | None = None):
         req.user = User(id=person["id"], role=person["role"])
     # Answer with the full assistant (deterministic handlers, role-aware retrieval, masking).
     engine = desk if os.environ.get("ASK_ENGINE", "graph") == "desk" else graph  # ASK_ENGINE=desk: the plain engine
-    return engine.ask(desk.Ask(question=req.question, user=desk.User(id=req.user.id, role=req.user.role),
-                             conversation_id=req.conversation_id))
+    out = engine.ask(desk.Ask(question=req.question, user=desk.User(id=req.user.id, role=req.user.role),
+                            conversation_id=req.conversation_id))
+    # the chat page asks for what each source says (X-Evidence: 1); the API's own fields are unchanged
+    if request is not None and request.headers.get("x-evidence") == "1" and isinstance(out, dict):
+        import evidence
+        out = {**out, "evidence": evidence.build(out, req.question, desk.User(id=req.user.id, role=req.user.role), req.conversation_id)}
+    return out
 
 
 RATE = {}

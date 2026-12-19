@@ -61,7 +61,7 @@ async function ask(){
  const a=el('div','a'); a.innerHTML='<span class="dots" aria-label="Working"><i></i><i></i><i></i></span>';
  turn.appendChild(el('div','turn')).appendChild(a); log.appendChild(turn); a.scrollIntoView({block:'end'});
  try{
-  const r=await fetch('/ask',{method:'POST',signal:mine.signal,headers:{'Content-Type':'application/json'},
+  const r=await fetch('/ask',{method:'POST',signal:mine.signal,headers:{'Content-Type':'application/json','X-Evidence':'1'},
    body:JSON.stringify({question,conversation_id:conv,user:{id:me.id,role:me.role}})});
   const j=await r.json(); a.innerHTML='';
   if(j.refused){a.classList.add('declined');a.appendChild(el('div','status','Declined'))}
@@ -74,11 +74,22 @@ async function ask(){
   const ev=((j.evidence&&j.evidence.length)?j.evidence:(j.sources||[]).map(s=>({source:s,text:''})))
    .concat(cut.extra.map(s=>({source:s,text:'',ref:true})));
   if(ev.length){
-   const d=el('details','sources'); d.appendChild(el('summary','',`Sources (${ev.length})`));
-   ev.forEach(x=>{const c=el('details','cite');const s=el('summary');
-    const parts=x.source.split(', ');s.appendChild(el('b','',parts[0]));if(parts.length>1)s.appendChild(el('span','',parts.slice(1).join(', ')));
-    if(x.ref)s.appendChild(el('span','','named in the answer'));
-    c.appendChild(s); if(x.text)c.appendChild(el('blockquote','',x.text)); d.appendChild(c)});
+   // one card per source: what it is (document clause or database record), where, and the exact text or fields used
+   const d=el('details','sources'); d.open=true; d.appendChild(el('summary','',`Sources (${ev.length})`));
+   ev.forEach((x,i)=>{const c=el('details','cite '+(x.kind==='db'?'db':'doc'));const s=el('summary');
+    s.appendChild(el('span','num',String(i+1)));
+    s.appendChild(el('span','icon',x.kind==='db'?'▦':'§'));
+    const parts=x.source.split(', ');
+    s.appendChild(el('b','',x.title||parts[0]));
+    const where=x.where!==undefined?x.where:parts.slice(1).join(', ');
+    if(where)s.appendChild(el('span','where',where));
+    if(x.ref)s.appendChild(el('span','where','named in the answer'));
+    c.appendChild(s);
+    if(x.text&&x.kind==='db'){const g=el('dl','fields');x.text.split(' · ').forEach(f=>{const k=f.indexOf(': ');
+      g.appendChild(el('dt','',f.slice(0,k)));g.appendChild(el('dd','',f.slice(k+2)))});c.appendChild(g)}
+    else if(x.text){const q=el('blockquote','',x.text);c.appendChild(q)}
+    else c.appendChild(el('div','none','No extract to show for this source.'));
+    d.appendChild(c)});
    a.appendChild(d);
   }
  if(document.getElementById('aloud').checked&&'speechSynthesis' in window){
