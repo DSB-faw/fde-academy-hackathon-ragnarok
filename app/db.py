@@ -30,7 +30,10 @@ DECISION_STATUS = {"approve": "approved", "reject": "rejected", "send_back": "se
 
 def decisions_path():
     """Staff decisions live in their own SQLite file (see decisions.py), never in the claims database."""
-    return os.environ.get("DECISIONS_DB") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "decisions.db")
+    path = os.environ.get("DECISIONS_DB") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "decisions.db")
+    if os.path.exists(path) or os.access(os.path.dirname(os.path.abspath(path)), os.W_OK):
+        return path
+    return os.path.join("/tmp", "lanesure_decisions.db")   # read-only deploy (Vercel): kept for this instance only
 
 
 def latest_decisions():

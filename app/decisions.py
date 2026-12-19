@@ -31,7 +31,8 @@ ACTIONS = {"approve": "approved", "reject": "rejected", "send_back": "sent back"
 
 
 def _path():
-    return os.environ.get("DECISIONS_DB") or os.path.join(HERE, "decisions.db")
+    import db
+    return db.decisions_path()
 
 
 def _con():
