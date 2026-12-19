@@ -122,7 +122,10 @@ def queue(person):
         if d and d["action"] in ("approve", "reject"):
             if d["by_id"] == person["id"]:
                 done.append(item)
-        elif acts:
+        elif acts and (person["role"] == "claims_executive" or a["role"] == "Claims Manager"
+                       or (d and d["action"] == "resubmit")):
+            # a manager's queue holds the claims that need a manager; claims within an executive's limit stay with
+            # the executives (a manager can still open and decide one, since their authority covers it)
             mine.append(item)
         elif a["role"] == "Head of Claims":
             head.append(item)

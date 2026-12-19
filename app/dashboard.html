@@ -13,7 +13,7 @@
  <div class="me" id="me"></div>
  <button class="ghost" id="out">Sign out</button>
 </div></header>
-<main class="dash"><section id="queue"></section><div id="m"></div></main>
+<main class="dash"><section id="queue"><p class="qn">Loading…</p></section><div id="m"></div></main>
 <div class="rv-back" id="rvb" hidden><aside class="rv" id="rv" role="dialog" aria-modal="true" aria-label="Claim review"></aside></div><div id="tip"></div>
 <script>
 const inr=n=>'₹'+Math.round(n||0).toLocaleString('en-IN');
@@ -53,6 +53,7 @@ async function load(){
  h+=table('Open claims',d.open_queue,[['claim_no','Claim'],['status','Status',null,s=>`<span class="pill">${esc(cap(s))}</span>`],['city','City'],['mode','Mode',null,cap],['estimate','Estimate','n',inr],['last_updated','Last updated']],'Most recently updated first');
  if(d.fraud) h+=table('Fraud review',d.fraud.claims,[['claim_no','Claim',null,s=>`<span class="flag">${esc(s)}</span>`],['status','Status',null,s=>`<span class="pill">${esc(cap(s))}</span>`],['city','City'],['estimate','Estimate','n',inr],['last_updated','Last updated']],'Visible to claims managers only');
  h+=`</div><p class="note">Read-only view of the claims database. Decisions in My queue are saved in a separate local log, never in the claims database.</p>`;
+ await window.QP;
  m.innerHTML=h+'<div id="an"></div>';
  loadAnalysis();
 }
@@ -80,7 +81,7 @@ async function loadQueue(){
  const box=document.getElementById('queue'); const r=await fetch('/api/queue'); if(!r.ok){box.innerHTML='';return}
  const d=await r.json();
  const row=x=>`<tr><td><b>${esc(x.claim_no)}</b>${x.referred?' <span class="flag">referred</span>':''}</td><td><span class="pill">${esc(cap(x.status))}</span></td><td>${esc(x.city)}</td><td>${esc(cap(String(x.cause).replace(/_/g,' ')))}</td><td class="n">${inr(x.payable)}</td><td>${esc(x.approver)}</td><td>${esc(x.last_updated)}</td><td>${x.note?`<span class="qnote" title="${esc(x.note)}">${esc(x.note.slice(0,60))}${x.note.length>60?'…':''}</span>`:''}</td><td><button class="ghost sm" data-rv="${esc(x.claim_no)}">Review</button></td></tr>`;
- const tbl=(rows,empty)=>rows.length?`<div style="overflow-x:auto"><table><thead><tr><th>Claim</th><th>Status</th><th>City</th><th>Cause</th><th style="text-align:right">Payable</th><th>Approver</th><th>Updated</th><th>Note</th><th></th></tr></thead><tbody>${rows.map(row).join('')}</tbody></table></div>`:`<p class="qn">${empty}</p>`;
+ const tbl=(rows,empty)=>rows.length?`<div class="qscroll"><table><thead><tr><th>Claim</th><th>Status</th><th>City</th><th>Cause</th><th style="text-align:right">Payable</th><th>Approver</th><th>Updated</th><th>Note</th><th></th></tr></thead><tbody>${rows.map(row).join('')}</tbody></table></div>`:`<p class="qn">${empty}</p>`;
  box.innerHTML=`<div class="dash-head"><div><h1>My queue</h1><p>Claims waiting for a decision that you have the authority to make. Approving stops at approved; payment is a separate step.</p></div></div>
  <div class="grid"><section class="panel w12"><h2>To decide<small>${d.mine.length} claims</small></h2>${tbl(d.mine,'Nothing waiting for you.')}</section>
  ${d.head_of_claims.length?`<section class="panel w12"><h2>Needs the Head of Claims<small>Above the manager limit or a total loss: can't be decided here</small></h2>${tbl(d.head_of_claims,'')}</section>`:''}
@@ -115,6 +116,7 @@ async function openReview(no){
   if(!res.ok){msg.textContent=out.detail||'That did not work.';rv.querySelectorAll('[data-a]').forEach(x=>x.disabled=false);return}
   await loadQueue(); openReview(c.claim_no)});
 }
-loadQueue();
+// fetch both at once and paint the page in one go, so nothing jumps after the charts appear
+window.QP=loadQueue();
 load();
 </script></body></html>

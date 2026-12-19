@@ -52,7 +52,8 @@ class Decisions(unittest.TestCase):
         self.assertTrue(q)
         self.assertTrue(all(x["approver"] == "Claims Executive" or "resubmit" in x["actions"] for x in q))
         m = self.mgr.get("/api/queue").json()["mine"]
-        self.assertTrue(any(x["approver"] == "Claims Manager" for x in m))
+        self.assertTrue(m)
+        self.assertTrue(all(x["approver"] == "Claims Manager" for x in m))   # executive-level claims stay with executives
 
     def test_executive_approves_within_limit_once(self):
         claim = self.exec_level[0]

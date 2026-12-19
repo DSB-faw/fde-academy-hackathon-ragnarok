@@ -250,3 +250,5 @@ button.sm{padding:4px 10px;font-size:12.5px}
 .rv-act button.primary{background:var(--ink);color:#fff;border:0;border-radius:999px;padding:8px 16px;font-weight:600;cursor:pointer}
 .rv-act button.danger{background:#fff;color:#b42318;border:1px solid #b42318;border-radius:999px;padding:8px 16px;font-weight:600;cursor:pointer}
 .rv-act button:disabled{opacity:.5;cursor:default}
+.qscroll{overflow:auto;max-height:420px}
+.qscroll thead th{position:sticky;top:0;background:#fff}
