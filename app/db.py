@@ -29,11 +29,17 @@ DECISION_STATUS = {"approve": "approved", "reject": "rejected", "send_back": "se
 
 
 def decisions_path():
-    """Staff decisions live in their own SQLite file (see decisions.py), never in the claims database."""
+    """Staff decisions live in their own SQLite file (see decisions.py), never in the claims database.
+
+    Works the same on any host: DECISIONS_DB if set (on Cloud Run, point it at a mounted volume to keep decisions
+    across restarts), else app/decisions.db, else the system temp folder when the app's folder is read-only
+    (a serverless deploy), where decisions last only as long as that instance."""
     path = os.environ.get("DECISIONS_DB") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "decisions.db")
-    if os.path.exists(path) or os.access(os.path.dirname(os.path.abspath(path)), os.W_OK):
+    folder = os.path.dirname(os.path.abspath(path))
+    if os.path.exists(path) and os.access(path, os.W_OK) or not os.path.exists(path) and os.access(folder, os.W_OK):
         return path
-    return os.path.join("/tmp", "lanesure_decisions.db")   # read-only deploy (Vercel): kept for this instance only
+    import tempfile
+    return os.path.join(tempfile.gettempdir(), "lanesure_decisions.db")
 
 
 def latest_decisions():
