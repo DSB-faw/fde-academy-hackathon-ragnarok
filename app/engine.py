@@ -166,6 +166,8 @@ class Engine:
                 continue
             if o["to"] and d(c["intimation_date"]) >= o["to"]:
                 continue
+            if o.get("issued") and o["issued"] > TODAY:
+                continue        # Manual 8.1: the authority in force on the day the amount is approved
             exec_limit = o["executive"]
             why_src = [o["source"], sop]
             note = (f"{o['file']} sets the Claims Executive limit at {inr(o['executive'])} for {c['cause'].replace('_', ' ')} "
